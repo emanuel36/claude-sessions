@@ -69,7 +69,7 @@ fn labels(stats: &Stats) -> Vec<f64> {
 }
 
 /// The times the page shows as ages: when each folder and each of its sessions was last used,
-/// and each session found that is on show.
+/// and each session found or listed under the recent entry that is on show.
 ///
 /// Most are days or weeks old; waking every minute after each of them, as a label does, woke
 /// the page about 15 times a second with a long history.
@@ -80,7 +80,7 @@ fn ages(picker: &mut Picker) -> Vec<f64> {
         .flat_map(|f| std::iter::once(f.last).chain(f.sessions.iter().map(|s| s.last)));
     let mut out: Vec<f64> = folders.collect();
     let hits = picker.shown().into_iter().filter_map(|r| match r {
-        Row::Hit { index, .. } => picker.sessions().get(index),
+        Row::Hit { index, .. } | Row::Recent { index, .. } => picker.sessions().get(index),
         _ => None,
     });
     out.extend(hits.map(|s| s.last));
@@ -153,11 +153,13 @@ impl Landing {
     /// Searching, Esc ends the search and clears it, and keys other than Enter go to the folder
     /// list. Enter opens a disk folder of Open another folder or a create row at once, as the
     /// Alt+n panel does; on a folder of New folder it picks the parent and the search goes on,
-    /// its text cleared for the name; on an entry it closes it and the search goes on;
-    /// elsewhere it ends the search. Otherwise `/` starts a search, `n` and `o` open or
-    /// close New folder and Open another folder, `q` ends the server, Esc clears the search,
-    /// Backspace with nothing typed does in a tree what ← does, and the arrows, Enter and the
-    /// entries' Ctrl keys go to the list, Enter opening a window.
+    /// its text cleared for the name; on an entry it closes it (the recent entry, it opens or
+    /// closes) and the search goes on; elsewhere it ends the search. Ctrl+r ends the search and
+    /// opens the recent entry.
+    /// Otherwise `/` starts a search, `n`, `o` and `r` open or close New folder, Open another
+    /// folder and the recent entry, `q` ends the server, Esc clears the search, Backspace with
+    /// nothing typed does in a tree or the recent entry what ← does, and the arrows, Enter and
+    /// the entries' Ctrl keys go to the list, Enter opening a window.
     fn key(&mut self, key: &KeyEvent) -> bool {
         if key.code == KeyCode::Esc {
             self.end_search();
@@ -166,6 +168,12 @@ impl Landing {
         if self.searching {
             if key.code == KeyCode::Enter {
                 self.enter_searching();
+            } else if picker_key(key) == Some(picker::Key::Recent) && self.picker.has_recent() {
+                // The list clears the text and opens the entry, which shows only while nothing
+                // is typed: the search ends with it, and so does its walk
+                self.searching = false;
+                self.picker.key(picker::Key::Recent);
+                self.picker.forget_walks();
             } else if let Some(key) = picker_key(key) {
                 self.picker.key(key);
             } else {
@@ -184,10 +192,13 @@ impl Landing {
             picker::Key::Char('o') => {
                 self.picker.key(picker::Key::Entry(Root::Open));
             }
+            picker::Key::Char('r') => {
+                self.picker.key(picker::Key::Recent);
+            }
             picker::Key::Char('q') => {
                 self.tmux.run(&["kill-server"]);
             }
-            // With nothing typed, Backspace in a tree does what Left does
+            // With nothing typed, Backspace in a tree or the recent entry does what Left does
             picker::Key::Backspace if self.picker.query.is_empty() && self.on_tree() => {
                 self.picker.key(typed);
             }
@@ -201,10 +212,14 @@ impl Landing {
         true
     }
 
-    /// Whether the selected row is an entry or a folder of its tree.
+    /// Whether the selected row is an entry, a folder of its tree, or a session of the recent
+    /// entry.
     fn on_tree(&mut self) -> bool {
         let row = self.picker.selected();
-        matches!(row, Some(Row::Root { .. } | Row::Dir { .. }))
+        matches!(
+            row,
+            Some(Row::Root { .. } | Row::Dir { .. } | Row::RecentEntry | Row::Recent { .. })
+        )
     }
 
     /// Enter while searching: see [`Landing::key`].
@@ -212,6 +227,7 @@ impl Landing {
         match self.picker.selected() {
             Some(
                 Row::Root { .. }
+                | Row::RecentEntry
                 | Row::Dir {
                     root: Root::New, ..
                 },
@@ -223,7 +239,8 @@ impl Landing {
                     root: Root::Open, ..
                 }
                 | Row::Create { .. }
-                | Row::Hit { .. }),
+                | Row::Hit { .. }
+                | Row::Recent { .. }),
             ) => {
                 open(self.tmux.as_ref(), &row);
                 self.end_search();
@@ -495,6 +512,63 @@ mod tests {
         );
         assert!(t.path().join("deleted").is_dir());
         assert_eq!((page.picker.query.as_str(), page.searching), ("", false));
+    }
+
+    #[test]
+    fn r_opens_the_recent_entry_and_enter_resumes_a_session_in_its_folder() {
+        let (mut page, calls, mut runtime) = page();
+        let t = tempfile::tempdir().unwrap();
+        let dir = t.path().to_string_lossy().into_owned();
+        page.picker.set_sessions(linkedin_sessions(2, &dir));
+        // The page opens on the first folder, below the entry
+        assert!(matches!(page.picker.selected(), Some(Row::Folder { .. })));
+        press(&mut page, &mut runtime, &[KeyCode::Char('r')]);
+        assert!(page.picker.recent_open);
+        assert_eq!(page.picker.selected(), Some(Row::RecentEntry));
+        // Its sessions' ages wake the page as the folders' do
+        assert!(ages(&mut page.picker).contains(&(NOW - 60.0)));
+        press(&mut page, &mut runtime, &[KeyCode::Down, KeyCode::Down]);
+        press(&mut page, &mut runtime, &[KeyCode::Enter]);
+        assert_eq!(
+            calls.calls(),
+            [["new-window", "-c", dir.as_str(), "claude --resume h1"]]
+        );
+        // Backspace closes it, as in a tree
+        press(&mut page, &mut runtime, &[KeyCode::Backspace]);
+        assert!(!page.picker.recent_open);
+        press(
+            &mut page,
+            &mut runtime,
+            &[KeyCode::Char('r'), KeyCode::Char('r')],
+        );
+        assert!(!page.picker.recent_open);
+    }
+
+    #[test]
+    fn ctrl_r_while_searching_ends_the_search_for_the_recent_entry() {
+        let ctrl_r = KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL);
+        // Closed or already open, hidden by the text, it opens
+        for open in [false, true] {
+            let (mut page, _, mut runtime) = page();
+            page.picker.set_sessions(linkedin_sessions(2, "/w/cv"));
+            page.picker.recent_open = open;
+            search(&mut page, &mut runtime, "we");
+            page.handle(Msg::Key(ctrl_r), NOW, &mut runtime);
+            assert_eq!((page.picker.query.as_str(), page.searching), ("", false));
+            assert!(page.picker.recent_open);
+            assert_eq!(page.picker.selected(), Some(Row::RecentEntry));
+        }
+        let (mut page, _, mut runtime) = page();
+        page.picker.set_sessions(linkedin_sessions(2, "/w/cv"));
+        search(&mut page, &mut runtime, "we");
+        page.handle(Msg::Key(ctrl_r), NOW, &mut runtime);
+        // Searching again with nothing typed, Enter on the entry closes it and the search goes on
+        press(
+            &mut page,
+            &mut runtime,
+            &[KeyCode::Char('/'), KeyCode::Enter],
+        );
+        assert!(!page.picker.recent_open && page.searching);
     }
 
     #[test]

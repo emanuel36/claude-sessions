@@ -25,6 +25,8 @@ pub use crate::ui::picker::draw::{
 
 /// How many of a folder's sessions open under it at once; the rest scroll into view.
 pub const SHOWN: usize = 5;
+/// How many of the latest sessions of any folder the recent entry lists.
+pub const RECENT: usize = 10;
 /// The narrowest the list draws well: the landing page keeps this much beside its statistics,
 /// and the golden panels draw at it.
 pub const WIDTH: usize = 48;
@@ -148,6 +150,19 @@ pub enum Row {
         /// Whether it is the last on show with more found below.
         more_below: bool,
     },
+    /// The entry to the latest sessions of any folder, which open under it.
+    RecentEntry,
+    /// One of the latest sessions of any folder, under the recent entry.
+    Recent {
+        /// The session's index in the sessions searched.
+        index: usize,
+        /// Its folder's path.
+        path: String,
+        /// The session id, which the cursor follows when the sessions move.
+        id: String,
+        /// Whether it is the last on show.
+        end: bool,
+    },
 }
 
 impl Row {
@@ -161,6 +176,11 @@ impl Row {
         }
     }
 
+    /// Whether the row is the recent entry or one of the sessions under it.
+    pub(crate) fn is_recent(&self) -> bool {
+        matches!(self, Row::RecentEntry | Row::Recent { .. })
+    }
+
     /// Whether `other` is the same line of the list, whatever its tree lines, hint, marks,
     /// scroll mark or place: a session is followed by its id, wherever it moved.
     pub(crate) fn same_line(&self, other: &Row) -> bool {
@@ -168,10 +188,12 @@ impl Row {
             (Row::Path { path: a }, Row::Path { path: b })
             | (Row::Folder { path: a, .. }, Row::Folder { path: b, .. }) => a == b,
             (Row::Session { path: p, id: a, .. }, Row::Session { path: q, id: b, .. })
-            | (Row::Hit { path: p, id: a, .. }, Row::Hit { path: q, id: b, .. }) => {
+            | (Row::Hit { path: p, id: a, .. }, Row::Hit { path: q, id: b, .. })
+            | (Row::Recent { path: p, id: a, .. }, Row::Recent { path: q, id: b, .. }) => {
                 p == q && a == b
             }
             (Row::Root { root: a, .. }, Row::Root { root: b, .. }) => a == b,
+            (Row::RecentEntry, Row::RecentEntry) => true,
             (
                 Row::Dir {
                     root: a, path: p, ..
@@ -196,13 +218,14 @@ impl Row {
     #[cfg(test)]
     pub(crate) fn path(&self) -> &str {
         match self {
-            Row::Root { .. } => "",
+            Row::Root { .. } | Row::RecentEntry => "",
             Row::Path { path }
             | Row::Folder { path, .. }
             | Row::Session { path, .. }
             | Row::Dir { path, .. }
             | Row::Create { path, .. }
-            | Row::Hit { path, .. } => path,
+            | Row::Hit { path, .. }
+            | Row::Recent { path, .. } => path,
         }
     }
 }
@@ -227,6 +250,8 @@ pub enum Key {
     Char(char),
     /// Opens an entry to the disk, or closes it.
     Entry(Root),
+    /// Opens the recent entry, leaving the search, or closes it.
+    Recent,
 }
 
 /// What the user did in the list: the search, the selected row and the open folders.
@@ -262,6 +287,11 @@ pub struct Picker {
     pub found_shown: usize,
     /// How many of the sessions found are scrolled past.
     found_scroll: usize,
+    /// Whether the recent entry lists the latest sessions under it.
+    pub recent_open: bool,
+    /// The indices in the sessions of the latest the recent entry lists, newest first; set with
+    /// the sessions.
+    latest: Vec<usize>,
     /// The row the cursor was on when the first character was typed in a tree, to go back to
     /// once the text is cleared.
     typed_at: Option<Row>,
@@ -300,6 +330,8 @@ impl Picker {
             sessions_gen: 0,
             found_shown: SHOWN,
             found_scroll: 0,
+            recent_open: false,
+            latest: Vec::new(),
             typed_at: None,
             recent: RefCell::default(),
             found: RefCell::default(),
@@ -311,10 +343,20 @@ impl Picker {
         &self.sessions
     }
 
-    /// Replaces the sessions the typed text searches; the next search looks in them.
+    /// Replaces the sessions the typed text searches; the next search looks in them, and the
+    /// recent entry lists the latest of them.
+    ///
+    /// The first sessions set put the cursor on the first folder, so set the folders before:
+    /// the recent entry then comes above them, and the list must still open on the first folder
+    /// for Enter to start a session there at once (the folder-tree spec's promise). The panel
+    /// draws before it reads the history, so this cannot wait for [`Picker::new`].
     pub fn set_sessions(&mut self, sessions: Vec<Searchable>) {
         self.sessions = sessions;
+        self.latest = latest(&self.sessions, RECENT);
         self.sessions_gen += 1;
+        if self.sessions_gen == 1 {
+            self.select(|r| matches!(r, Row::Folder { .. }));
+        }
     }
 
     /// The folders read from disk for `root`'s tree.
@@ -531,7 +573,7 @@ impl Picker {
     /// Takes an entry and its tree off the list and drops the folders read for it, so it opens
     /// anew; text typed in its tree goes on filtering the history. The cursor stays on `row`,
     /// the row it was on, if still listed, else goes to the other entry, else to the first
-    /// history row.
+    /// history row past the recent entry.
     fn close_entry(&mut self, root: Root, row: Option<&Row>) {
         self.open.retain(|&r| r != root);
         self.disk(root).clear();
@@ -543,7 +585,11 @@ impl Picker {
         self.cursor = row
             .and_then(|row| shown.iter().position(|r| r.same_line(row)))
             .or_else(|| shown.iter().position(|r| matches!(r, Row::Root { .. })))
-            .or_else(|| shown.iter().position(|r| r.root().is_none()))
+            .or_else(|| {
+                shown
+                    .iter()
+                    .position(|r| r.root().is_none() && !r.is_recent())
+            })
             .unwrap_or(0);
     }
 
@@ -603,6 +649,50 @@ impl Picker {
             .collect()
     }
 
+    /// Whether a session is left for the recent entry to list; with none it is left out.
+    pub fn has_recent(&self) -> bool {
+        !self.latest.is_empty()
+    }
+
+    /// The recent entry, with the latest sessions of any folder under it while open; none while
+    /// text is typed, which searches every session already, nor while no session is left to
+    /// list.
+    fn recent_rows(&self) -> Vec<Row> {
+        if !self.query.trim().is_empty() || !self.has_recent() {
+            return Vec::new();
+        }
+        let mut out = vec![Row::RecentEntry];
+        if self.recent_open {
+            let count = self.latest.len();
+            out.extend(self.latest.iter().enumerate().map(|(i, &index)| {
+                let session = &self.sessions[index];
+                Row::Recent {
+                    index,
+                    path: session.path.clone(),
+                    id: session.id.clone(),
+                    end: i + 1 == count,
+                }
+            }));
+        }
+        out
+    }
+
+    /// Opens the recent entry or closes it, the cursor on it. Text typed is cleared and the
+    /// entry opens: it shows only while nothing is typed. With no session to list, nothing
+    /// changes.
+    fn toggle_recent(&mut self) {
+        if !self.has_recent() {
+            return;
+        }
+        if self.query.trim().is_empty() {
+            self.recent_open = !self.recent_open;
+        } else {
+            self.clear_search();
+            self.recent_open = true;
+        }
+        self.select(|r| matches!(r, Row::RecentEntry));
+    }
+
     /// The history's rows: a typed path first, then the folders that match, with the sessions
     /// of the open ones below.
     fn history_rows(&self) -> Vec<Row> {
@@ -637,8 +727,9 @@ impl Picker {
         out
     }
 
-    /// The rows on show: the open entries, each followed by its tree, then the history: a typed
-    /// path, the sessions found and the folders. The cursor is kept on one of them.
+    /// The rows on show: the open entries, each followed by its tree, the recent entry while
+    /// nothing is typed, then the history: a typed path, the sessions found and the folders.
+    /// The cursor is kept on one of them.
     pub fn shown(&mut self) -> Vec<Row> {
         // Sessions that went away under the same text must not leave the block scrolled past them
         let found = self.found();
@@ -649,6 +740,7 @@ impl Picker {
         // The sessions found go after a typed path, before the folders
         let at = usize::from(matches!(history.first(), Some(Row::Path { .. })));
         history.splice(at..at, self.hit_rows(&found));
+        out.extend(self.recent_rows());
         out.extend(history);
         self.cursor = self.cursor.min(out.len().saturating_sub(1));
         out
@@ -664,6 +756,14 @@ impl Picker {
     pub fn key(&mut self, key: Key) -> Option<Row> {
         let row = self.selected();
         match (key, row.as_ref()) {
+            (Key::Enter, Some(Row::RecentEntry)) => self.toggle_recent(),
+            (Key::Right, Some(Row::RecentEntry)) => self.recent_open = true,
+            // As in a tree, Backspace does what Left does: the recent rows show only while
+            // nothing is typed
+            (Key::Left | Key::Backspace, Some(Row::RecentEntry | Row::Recent { .. })) => {
+                self.recent_open = false;
+                self.select(|r| matches!(r, Row::RecentEntry));
+            }
             (Key::Enter, Some(Row::Root { root, .. })) => self.close_entry(*root, row.as_ref()),
             // In the new-folder tree, Enter on a folder picks it as the parent: it opens there,
             // the cursor on it, ready for the name
@@ -698,7 +798,7 @@ impl Picker {
     /// Leaves the search and opens `root`'s tree down to the folder `path` and `path` itself,
     /// the cursor on it.
     fn open_to(&mut self, root: Root, path: &str) {
-        self.end_search();
+        self.clear_search();
         self.reveal(root, path);
         self.dirs.insert((root, path.to_owned()));
         self.select_dir(root, path);
@@ -733,6 +833,7 @@ impl Picker {
             }
             Key::Backspace | Key::Char(_) => self.typed(key, row.as_ref()),
             Key::Entry(root) => self.toggle(root),
+            Key::Recent => self.toggle_recent(),
         }
         self.shown();
         None
@@ -805,8 +906,21 @@ impl Picker {
             .or_else(|| shown.iter().position(|r| is_entry(r, root)))
     }
 
-    /// Leaves the search: the text and what it searched below are cleared.
+    /// Leaves the search: the text and what it searched below are cleared. The cursor stays on
+    /// its row while listed: rows such as the recent entry come back above it.
     pub fn end_search(&mut self) {
+        if self.query.is_empty() && self.anchor.is_none() {
+            return;
+        }
+        let row = self.selected();
+        self.clear_search();
+        if let Some(row) = row {
+            self.select(|r| r.same_line(&row));
+        }
+    }
+
+    /// Clears the text and what it searched below, for a caller that places the cursor itself.
+    fn clear_search(&mut self) {
         self.query.clear();
         self.found_scroll = 0;
         self.anchor = None;
@@ -866,6 +980,23 @@ impl Picker {
     }
 }
 
+/// The indices in `sessions` of the `count` last used, newest first, leaving out those whose
+/// folder is gone: the recent entry offers to resume them, not to make folders again.
+fn latest(sessions: &[Searchable], count: usize) -> Vec<usize> {
+    let mut out: Vec<usize> = (sessions.iter().enumerate())
+        .filter(|(_, s)| !s.gone)
+        .map(|(i, _)| i)
+        .collect();
+    let newest = |a: &usize, b: &usize| sessions[*b].last.total_cmp(&sessions[*a].last);
+    // Only the first `count` need an order: the history holds thousands of sessions
+    if out.len() > count {
+        out.select_nth_unstable_by(count, newest);
+        out.truncate(count);
+    }
+    out.sort_by(newest);
+    out
+}
+
 /// Whether `row` is the row of the entry `root`.
 fn is_entry(row: &Row, root: Root) -> bool {
     matches!(row, Row::Root { root: at, .. } if *at == root)
@@ -908,13 +1039,13 @@ fn tilde(path: &str, home: &str) -> String {
 }
 
 /// The tmux `new-window` arguments that open a row: resume its session, or start one; `None`
-/// for an entry, which opens its tree instead.
+/// for an entry, which opens its tree or its sessions instead.
 pub fn command(row: &Row) -> Option<Vec<String>> {
     let (path, id) = match row {
-        Row::Hit { path, id, .. } | Row::Session { path, id, .. } => {
-            (path.as_str(), Some(id.as_str()))
-        }
-        Row::Root { .. } => return None,
+        Row::Hit { path, id, .. }
+        | Row::Session { path, id, .. }
+        | Row::Recent { path, id, .. } => (path.as_str(), Some(id.as_str())),
+        Row::Root { .. } | Row::RecentEntry => return None,
         Row::Path { path }
         | Row::Folder { path, .. }
         | Row::Dir { path, .. }
@@ -937,7 +1068,9 @@ pub(crate) mod tests {
     use std::rc::Rc;
     use std::time::{Duration, UNIX_EPOCH};
 
-    use crate::ui::picker::{command, is_entry, tilde, Folder, Key, Picker, Root, Row, Session};
+    use crate::ui::picker::{
+        command, is_entry, tilde, Folder, Key, Picker, Root, Row, Session, RECENT,
+    };
     use crate::ui::search::Searchable;
 
     pub(super) const NOW: f64 = 1_700_000_000.0;
@@ -1866,5 +1999,199 @@ pub(crate) mod tests {
             more_below: false,
         };
         assert_eq!(command(&row).unwrap(), ["-c", "/p", "claude --resume id"]);
+    }
+
+    /// The test picker, with sessions of any folder for the recent entry: `/w/cv`'s two, `/w/api`'s
+    /// newest, and the newest of all in a folder that is gone.
+    pub(super) fn recent_picker() -> Picker {
+        let mut p = picker(false);
+        let mut gone = searchable("g", "In a gone folder", "/w/old", 10.0, &[]);
+        gone.gone = true;
+        p.set_sessions(vec![
+            searchable("b", "Banner options", "/w/cv", 600.0, &[]),
+            gone,
+            searchable("a", "Post on LinkedIn", "/w/cv", 7200.0, &[]),
+            searchable("s0", "task 0", "/w/api", 60.0, &[]),
+        ]);
+        p
+    }
+
+    /// The session ids of the recent rows on show.
+    fn recent_ids(p: &mut Picker) -> Vec<String> {
+        let id = |r: Row| match r {
+            Row::Recent { id, .. } => Some(id),
+            _ => None,
+        };
+        p.shown().into_iter().filter_map(id).collect()
+    }
+
+    #[test]
+    fn the_list_opens_on_the_first_folder_below_the_recent_entry() {
+        let mut p = recent_picker();
+        let shown = p.shown();
+        assert_eq!(shown[0], Row::RecentEntry);
+        assert_eq!(shown[1], folder_row("/w/api", 0));
+        assert_eq!(p.cursor, 1);
+        // Enter starts a session in the first folder, as before the entry
+        let row = p.key(Key::Enter).unwrap();
+        assert_eq!(command(&row).unwrap(), ["-c", "/w/api", "claude"]);
+        // The panel draws before it reads the history, then gets the folders and sessions
+        let mut p = Picker::new(Box::new(no_dirs));
+        assert_eq!(p.selected(), None);
+        p.folders = folders();
+        p.set_sessions(recent_picker().sessions);
+        assert_eq!(p.selected(), Some(folder_row("/w/api", 0)));
+        // Sessions read again later leave the cursor where the user put it
+        p.key(Key::Up);
+        p.set_sessions(recent_picker().sessions);
+        assert_eq!(p.selected(), Some(Row::RecentEntry));
+    }
+
+    #[test]
+    fn blank_text_leaves_the_recent_entry_on_show() {
+        let mut p = recent_picker();
+        p.key(Key::Char(' '));
+        assert_eq!(p.shown()[0], Row::RecentEntry);
+        p.key(Key::Recent);
+        assert!(p.recent_open);
+        assert_eq!(recent_ids(&mut p), ["s0", "b", "a"]);
+    }
+
+    #[test]
+    fn up_reaches_the_recent_entry_and_right_lists_the_latest_sessions() {
+        let mut p = recent_picker();
+        p.key(Key::Up);
+        assert_eq!(p.selected(), Some(Row::RecentEntry));
+        assert!(recent_ids(&mut p).is_empty());
+        p.key(Key::Right);
+        assert!(p.recent_open);
+        assert_eq!(p.selected(), Some(Row::RecentEntry));
+        // Newest first, the gone folder's left out; the last closes the branch
+        assert_eq!(recent_ids(&mut p), ["s0", "b", "a"]);
+        let ends: Vec<bool> = (p.shown().into_iter())
+            .filter_map(|r| match r {
+                Row::Recent { end, .. } => Some(end),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(ends, [false, false, true]);
+        // Below the entry, then on to the folders
+        p.key(Key::Down);
+        p.key(Key::Down);
+        let row = p.key(Key::Enter).unwrap();
+        assert_eq!(command(&row).unwrap(), ["-c", "/w/cv", "claude --resume b"]);
+        for _ in 0..2 {
+            p.key(Key::Down);
+        }
+        assert_eq!(p.selected(), Some(folder_row("/w/api", 0)));
+    }
+
+    #[test]
+    fn left_or_backspace_closes_the_recent_entry_from_any_of_its_rows() {
+        for key in [Key::Left, Key::Backspace] {
+            let mut p = recent_picker();
+            p.key(Key::Recent);
+            p.key(Key::Down);
+            p.key(Key::Down);
+            assert!(matches!(p.selected(), Some(Row::Recent { .. })));
+            p.key(key);
+            assert!(!p.recent_open);
+            assert_eq!(p.selected(), Some(Row::RecentEntry));
+            p.key(Key::Right);
+            p.key(key);
+            assert!(!p.recent_open);
+            assert_eq!(p.query, "");
+        }
+    }
+
+    #[test]
+    fn enter_and_ctrl_r_open_and_close_the_recent_entry_on_it() {
+        let mut p = recent_picker();
+        p.key(Key::Recent);
+        assert!(p.recent_open);
+        assert_eq!(p.selected(), Some(Row::RecentEntry));
+        assert_eq!(p.key(Key::Enter), None);
+        assert!(!p.recent_open);
+        assert_eq!(p.key(Key::Enter), None);
+        assert!(p.recent_open);
+        // From a folder, Ctrl+r closes it and the cursor goes to it
+        p.cursor = p.shown().iter().position(|r| r.path() == "/w/web").unwrap();
+        p.key(Key::Recent);
+        assert!(!p.recent_open);
+        assert_eq!(p.selected(), Some(Row::RecentEntry));
+    }
+
+    #[test]
+    fn typing_hides_the_recent_entry_and_ctrl_r_clears_the_text() {
+        let mut p = recent_picker();
+        p.key(Key::Recent);
+        type_text(&mut p, "web");
+        assert!(!p.shown().iter().any(Row::is_recent));
+        assert_eq!(p.selected(), Some(folder_row("/w/web", 1)));
+        // Cleared, the entry is back as it was, the cursor on the folders
+        for _ in 0..3 {
+            p.key(Key::Backspace);
+        }
+        assert_eq!(recent_ids(&mut p), ["s0", "b", "a"]);
+        assert_eq!(p.selected(), Some(folder_row("/w/api", 0)));
+        // Ctrl+r leaves the search for the open entry, even one typed in a tree
+        let (_t, mut p, _) = home_picker();
+        p.set_sessions(recent_picker().sessions);
+        p.key(Key::Entry(Root::Open));
+        type_text(&mut p, "Doc");
+        assert!(p.anchor.is_some());
+        p.key(Key::Recent);
+        assert_eq!((p.query.as_str(), p.anchor.as_ref()), ("", None));
+        assert!(p.recent_open);
+        assert_eq!(p.selected(), Some(Row::RecentEntry));
+    }
+
+    #[test]
+    fn the_recent_entry_is_left_out_with_no_session_to_list() {
+        let mut p = recent_picker();
+        let mut sessions = p.sessions.clone();
+        sessions.retain(|s| s.gone);
+        p.set_sessions(sessions);
+        assert!(!p.has_recent());
+        assert!(!p.shown().iter().any(Row::is_recent));
+        // Its key does nothing then, not even clear the text
+        type_text(&mut p, "w");
+        p.key(Key::Recent);
+        assert_eq!((p.query.as_str(), p.recent_open), ("w", false));
+    }
+
+    #[test]
+    fn the_recent_entry_lists_the_ten_latest() {
+        let mut p = picker(false);
+        let sessions = (0..12)
+            .map(|i| searchable(&format!("r{i}"), "t", "/w/api", f64::from(i), &[]))
+            .rev()
+            .collect();
+        p.set_sessions(sessions);
+        p.key(Key::Recent);
+        let want: Vec<String> = (0..RECENT).map(|i| format!("r{i}")).collect();
+        assert_eq!(recent_ids(&mut p), want);
+    }
+
+    #[test]
+    fn ending_a_search_keeps_the_cursor_on_its_row() {
+        let mut p = recent_picker();
+        type_text(&mut p, "web");
+        assert_eq!(p.cursor, 0);
+        // The recent entry comes back above the folder
+        p.end_search();
+        assert_eq!(p.selected(), Some(folder_row("/w/web", 1)));
+    }
+
+    #[test]
+    fn a_recent_row_resumes_its_session_and_its_entry_opens_nothing() {
+        let row = Row::Recent {
+            index: 0,
+            path: "/p".into(),
+            id: "id".into(),
+            end: true,
+        };
+        assert_eq!(command(&row).unwrap(), ["-c", "/p", "claude --resume id"]);
+        assert_eq!(command(&Row::RecentEntry), None);
     }
 }

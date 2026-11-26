@@ -122,6 +122,7 @@ mod tests {
     use crate::ui::panel_app::Panel;
     use crate::ui::picker::{Folder, Picker, Root, Row, Session};
     use crate::ui::runtime::{Msg, Runtime};
+    use crate::ui::search::Searchable;
 
     const NOW: f64 = 1_700_000_000.0;
 
@@ -242,6 +243,38 @@ mod tests {
             let (panel, _, _) = drive_keys(&[ctrl(c), ctrl(c)]);
             assert!(panel.picker.open.is_empty());
         }
+    }
+
+    #[test]
+    fn ctrl_r_opens_the_recent_sessions_and_enter_resumes_one() {
+        let calls = FakeTmux::silent();
+        let mut picker = Picker::new(Box::new(|_| false));
+        picker.folders = folders();
+        let t = tempfile::tempdir().unwrap();
+        let web = t.path().to_string_lossy().into_owned();
+        let session = |id: &str, path: &str, last| {
+            let (id, path) = (id.to_owned(), path.to_owned());
+            Searchable::new(id, "t".into(), path, last, false, true, &[])
+        };
+        picker.set_sessions(vec![
+            session("old", "/w/api", NOW - 99.0),
+            session("new", &web, NOW),
+        ]);
+        let mut panel = Panel::new(Box::new(calls.clone()), picker);
+        let mut runtime = Runtime::headless().unwrap();
+        let keys = [
+            KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL),
+            KeyEvent::new(KeyCode::Down, KeyModifiers::NONE),
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        ];
+        let steps: Vec<Step> = (keys.iter())
+            .map(|&key| panel.handle(Msg::Key(key), NOW, &mut runtime))
+            .collect();
+        assert_eq!(steps, [Step::Draw, Step::Draw, Step::Quit]);
+        assert_eq!(
+            calls.calls(),
+            [["new-window", "-c", web.as_str(), "claude --resume new"]]
+        );
     }
 
     #[test]

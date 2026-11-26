@@ -50,8 +50,8 @@ pub fn header(opened: usize, now: f64) -> Vec<Line<'static>> {
 /// # Arguments
 /// * `row`: the selected row, if any.
 /// * `picker`: what is open, to tell whether → opens or ← closes.
-/// * `searching`: whether characters type into the search, so the entries take Ctrl+n and
-///   Ctrl+o rather than `n` and `o`.
+/// * `searching`: whether characters type into the search, so the entries take Ctrl+n, Ctrl+o
+///   and Ctrl+r rather than `n`, `o` and `r`.
 pub fn footer(
     row: Option<&Row>,
     picker: &Picker,
@@ -63,9 +63,9 @@ pub fn footer(
     let entries = if searching {
         picker::ENTRY_KEYS
     } else {
-        ["n", "o"]
+        ["n", "o", "r"]
     };
-    keys.extend(picker::entry_hints(entries, picker));
+    keys.extend(picker::entry_hints(entries, row, picker));
     keys
 }
 

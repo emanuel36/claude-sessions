@@ -19,6 +19,7 @@ sidebar that lists them all and a landing page to start or resume any of them.
 | Resume a session from any folder | per folder | ✓ |
 | Search sessions by title or prompt, any folder *(new)* | — | ✓ |
 | Start in a new or unlisted folder from the list *(new)* | — | ✓ |
+| Latest sessions of every folder in one list *(new)* | — | ✓ |
 | Spend today and this week, 5-hour and 7-day quota | partial | ✓ |
 | Statistics by day, folder and model | — | ✓ |
 
@@ -42,9 +43,9 @@ session, and the day's and week's statistics.
 | Alt+↑ / Alt+↓ | Previous / next session, most urgent first |
 | Alt+n | New-session panel: pick a folder, resume a session, or search |
 | Alt+c | Close the current session, after a confirmation |
-| Ctrl+n / Ctrl+o | New-session panel and landing page: show or hide New folder / Open another folder |
+| Ctrl+n / Ctrl+o / Ctrl+r | New-session panel and landing page: show or hide New folder / Open another folder / Recent sessions |
 | / | Landing page: search |
-| n / o | Landing page: show or hide New folder / Open another folder |
+| n / o / r | Landing page: show or hide New folder / Open another folder / Recent sessions |
 | q | Landing page: end `cst` and every session in it |
 
 ## Get started
