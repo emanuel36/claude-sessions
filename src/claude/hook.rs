@@ -17,8 +17,8 @@ use crate::claude::transcript::{title_of, turn_end, TurnEnd};
 use crate::core::journal;
 use crate::core::paths;
 use crate::core::state::{
-    apply_event, by_urgency, mark_answered, mark_interrupted, mark_seen, Event, Record, Status,
-    INTERRUPTIBLE,
+    apply_event, by_urgency, mark_answered, mark_interrupted, mark_seen, mark_team_in_panes, Event,
+    Record, Status, INTERRUPTIBLE,
 };
 use crate::core::store::{self, Sink};
 use crate::term::tmux::{self, Cli, Runner};
@@ -179,9 +179,14 @@ fn handle_event_in(
         tmux::name_window(&record, &record.title, &**server);
     }
     drop(lock);
-    if let (Some(before), true) = (&before, TOOL_DONE_EVENTS.contains(&name)) {
-        if let Some(lead) = (s.lead)(pid) {
-            settle_answered_in(s, &lead, before.updated_at, now);
+    if let Some(lead) = (s.lead)(pid) {
+        match &before {
+            Some(before) if TOOL_DONE_EVENTS.contains(&name) => {
+                settle_answered_in(s, &lead, before.updated_at, now);
+            }
+            // A teammate's first hook: its lead leads a team in sessions of their own
+            None => mark_team_in_panes_in(s, &lead, now),
+            Some(_) => {}
         }
     }
     if name == "SessionStart"
@@ -212,6 +217,27 @@ fn settle_answered_in(s: &Seams<'_>, lead: &str, quiet_since: f64, now: f64) {
     };
     if let Err(e) = store::write_in(s.dir, &answered, Some(current.status), s.journal) {
         paths::log_error(&format_args!("hook: cannot settle {lead}: {e}"));
+    }
+}
+
+/// Marks `lead` on disk as leading teammates in sessions of their own
+/// ([`mark_team_in_panes`]), seen at once when its turn is over in view; does nothing once
+/// marked.
+fn mark_team_in_panes_in(s: &Seams<'_>, lead: &str, now: f64) {
+    let Ok(_lock) = store::lock_in(s.dir, lead) else {
+        return;
+    };
+    let Some(current) = store::read_in(s.dir, lead) else {
+        return;
+    };
+    let Some(mut marked) = mark_team_in_panes(&current) else {
+        return;
+    };
+    if let Some(m) = &marked.mux {
+        marked = tmux::settle_if_viewed(marked.clone(), now, &*(s.bind)(&m.socket));
+    }
+    if let Err(e) = store::write_in(s.dir, &marked, Some(current.status), s.journal) {
+        paths::log_error(&format_args!("hook: cannot mark the team of {lead}: {e}"));
     }
 }
 
@@ -368,7 +394,7 @@ mod tests {
     };
     use crate::claude::install::HOOK_TIMEOUT;
     use crate::core::journal::JournalEvent;
-    use crate::core::state::{new_record, Event, Mux, Pending, Record, Status, Waiting};
+    use crate::core::state::{new_record, Event, Mux, Pending, Record, Status, TeamWait, Waiting};
     use crate::core::store::{process_start, read_in, write_in};
     use crate::term::tmux::fake::FakeTmux;
     use crate::term::tmux::{Runner, TIMEOUT};
@@ -532,6 +558,8 @@ mod tests {
                 kind: Waiting::Permission,
             }],
             status_since: since,
+            // Its teammate's hooks mark it as leading a team in panes
+            team_in_panes: true,
             ..live_record("lead")
         };
         let lead = || rig.read("lead").expect("lead record");
@@ -550,6 +578,35 @@ mod tests {
             (Status::Working, 150.0)
         );
         assert!(lead().pending.is_empty());
+    }
+
+    #[test]
+    fn a_teammate_in_a_pane_ends_its_lead_turn_waiting_on_it() {
+        let rig = Rig::new();
+        let lead = |_: i32| Some("lead".to_owned());
+        let seams = Seams {
+            lead: &lead,
+            ..rig.seams()
+        };
+        let here = rig.here();
+        // The lead ended its turn before its teammate's first hook
+        let waiting = Record {
+            status: Status::Working,
+            status_since: 10.0,
+            without_team: Some(TeamWait {
+                status: Status::Done,
+                since: 50.0,
+            }),
+            ..live_record("lead")
+        };
+        rig.write(&waiting);
+        let e = event("mate", "SessionStart");
+        handle_event_in(&seams, &e, &env(&[]), 60.0, &*here).expect("handle event");
+        let r = rig.read("lead").expect("lead record");
+        assert_eq!(
+            (r.status, r.status_since, r.team_in_panes, r.without_team),
+            (Status::Done, 50.0, true, None)
+        );
     }
 
     #[test]
