@@ -302,6 +302,8 @@ pub struct Picker {
     /// The row the cursor was on when the first character was typed in a tree, to go back to
     /// once the text is cleared.
     typed_at: Option<Row>,
+    /// Whether the search cursor is lit now, in its blink; set by the pane before a draw.
+    pub cursor_lit: bool,
     /// By folder, when a Claude session last ran in or below it, with the history it was read
     /// from.
     recent: RefCell<(Option<History>, Rc<Recent>)>,
@@ -342,6 +344,7 @@ impl Picker {
             recent_scroll: 0,
             latest: RefCell::default(),
             typed_at: None,
+            cursor_lit: true,
             recent: RefCell::default(),
             found: RefCell::default(),
         }

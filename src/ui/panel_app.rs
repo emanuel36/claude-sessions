@@ -58,7 +58,7 @@ fn folders(now: f64) -> (Vec<Folder>, Vec<Searchable>) {
 struct Panel {
     tmux: Box<dyn Runner>,
     picker: Picker,
-    /// Never wakes the panel by itself: it changes only when the user types.
+    /// Wakes the panel by itself only to blink the search cursor.
     schedule: Schedule,
     draw_error: LogOnce,
 }
@@ -68,18 +68,18 @@ impl Panel {
         Panel {
             tmux,
             picker,
-            schedule: Schedule::default(),
+            // The popup is on screen while it runs; the search cursor blinks from the start
+            schedule: Schedule {
+                visible: true,
+                blink: Some(unix_now()),
+                ..Schedule::default()
+            },
             draw_error: LogOnce::new("new"),
         }
     }
-}
 
-impl App for Panel {
-    fn schedule(&self) -> &Schedule {
-        &self.schedule
-    }
-
-    fn handle(&mut self, msg: Msg, _now: f64, _runtime: &mut Runtime) -> Step {
+    /// What a message does to the panel.
+    fn step(&mut self, msg: Msg) -> Step {
         match msg {
             Msg::Key(key) if quits(&key) || key.code == KeyCode::Esc => Step::Quit,
             Msg::Key(key) => {
@@ -99,8 +99,23 @@ impl App for Panel {
             Msg::Mouse(_) | Msg::Changed(_) => Step::Wait,
         }
     }
+}
 
+impl App for Panel {
+    fn schedule(&self) -> &Schedule {
+        &self.schedule
+    }
+
+    fn handle(&mut self, msg: Msg, now: f64, _runtime: &mut Runtime) -> Step {
+        let step = self.step(msg);
+        if step == Step::Draw {
+            // A key that did something keeps the cursor lit, as a terminal does
+            self.schedule.blink = Some(now);
+        }
+        step
+    }
     fn update(&mut self, now: f64, _runtime: &mut Runtime, screen: &mut Screen) {
+        self.picker.cursor_lit = self.schedule.cursor_lit(now);
         let drawn = screen.draw(|frame| {
             let area = frame.area();
             let lines = picker::screen(&mut self.picker, now, area.width, area.height);

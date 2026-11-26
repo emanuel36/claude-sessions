@@ -132,7 +132,12 @@ impl Landing {
                     Step::Draw
                 }
                 Some(_) => Step::Wait,
-                None if self.key(&key) => Step::Draw,
+                None if self.key(&key) => {
+                    // Typing keeps the cursor lit, as a terminal does; it blinks only while
+                    // searching
+                    self.shell.schedule.blink = self.searching.then_some(now);
+                    Step::Draw
+                }
                 None => Step::Wait,
             },
             Msg::Mouse(_) => Step::Wait,
@@ -308,6 +313,7 @@ impl Landing {
 
     /// Draws the page; a failed draw keeps the last screen.
     fn draw(&mut self, now: f64, screen: &mut Screen) {
+        self.picker.cursor_lit = self.shell.schedule.cursor_lit(now);
         let drawn = screen.draw(|frame| {
             let area = frame.area();
             let lines = landing::screen(

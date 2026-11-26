@@ -495,16 +495,22 @@ pub fn search_box(
     query: &str,
     placeholder: &str,
     focused: bool,
+    lit: bool,
     width: usize,
 ) -> Vec<Line<'static>> {
     let inner = width.saturating_sub(2);
-    let cursor = if focused { "▌" } else { "" };
+    // A blinking cursor keeps its cell while dark, so the text does not shift
+    let cursor = match (focused, lit) {
+        (false, _) => "",
+        (true, true) => "_",
+        (true, false) => " ",
+    };
     let mut middle = styled(&[("│", SOFT), (" ❯ ", CLAUDE)]);
     // What the text may take: the borders, the prompt, the cursor and a space before the right
     // border take the rest
     let room = inner.saturating_sub(4 + width_of(cursor));
     if query.is_empty() {
-        push(&mut middle, cursor, INK);
+        push(&mut middle, cursor, CLAUDE);
         push(&mut middle, words::fit(placeholder, room), INACTIVE);
     } else {
         let mut used = 0;
@@ -517,7 +523,7 @@ pub fn search_box(
             })
             .collect();
         push(&mut middle, kept.into_iter().rev().collect::<String>(), INK);
-        push(&mut middle, cursor, INK);
+        push(&mut middle, cursor, CLAUDE);
     }
     let gap = (inner + 1).saturating_sub(cell_len(&middle));
     push(&mut middle, " ".repeat(gap), INK);
@@ -635,7 +641,13 @@ pub fn screen(picker: &mut Picker, now: f64, width: u16, height: u16) -> Vec<Lin
     let height = usize::from(height);
     // A cell to spare on the right, as the landing page leaves
     let width = usize::from(width).saturating_sub(1);
-    let mut lines = search_box(&picker.query, placeholder(picker), true, width);
+    let mut lines = search_box(
+        &picker.query,
+        placeholder(picker),
+        true,
+        picker.cursor_lit,
+        width,
+    );
     lines.push(Line::default());
     lines.extend(list_lines(
         picker,
@@ -740,7 +752,7 @@ mod tests {
         }
         // The search box, then a blank line, then the list in a gutter for the pointer
         assert!(text[0].starts_with('╭') && text[2].starts_with('╰'));
-        assert!(text[1].starts_with("│ ❯ w▌"), "{}", text[1]);
+        assert!(text[1].starts_with("│ ❯ w_"), "{}", text[1]);
         assert_eq!(text[3], "");
         // The closed entries are not listed: the history comes first
         assert!(text[4].starts_with("❯ ▾ api") && text[4].ends_with("1m ago"));
@@ -960,7 +972,7 @@ mod tests {
 
     #[test]
     fn the_search_box_is_rounded_and_holds_the_placeholder() {
-        let lines = search_box("", "Search folders…", true, WIDTH);
+        let lines = search_box("", "Search folders and sessions…", true, true, WIDTH);
         let text: Vec<String> = lines.iter().map(plain).collect();
         assert_eq!(text.len(), 3);
         assert!(
@@ -968,7 +980,11 @@ mod tests {
             "{}",
             text[0]
         );
-        assert!(text[1].starts_with("│ ❯ ▌Search folders…"), "{}", text[1]);
+        assert!(
+            text[1].starts_with("│ ❯ _Search folders and sessions…"),
+            "{}",
+            text[1]
+        );
         assert!(text[1].ends_with('│'));
         assert!(
             text[2].starts_with('╰') && text[2].ends_with('╯'),
@@ -979,12 +995,14 @@ mod tests {
         assert_eq!(lines[0].spans[0].style, SOFT);
         assert_eq!(lines[1].spans[1].style, CLAUDE);
         // Not focused: no cursor; typed text replaces the placeholder
-        assert!(plain(&search_box("", "x", false, WIDTH)[1]).starts_with("│ ❯ x "));
-        assert!(plain(&search_box("ap", "x", true, WIDTH)[1]).starts_with("│ ❯ ap▌ "));
+        assert!(plain(&search_box("", "x", false, true, WIDTH)[1]).starts_with("│ ❯ x "));
+        assert!(plain(&search_box("ap", "x", true, true, WIDTH)[1]).starts_with("│ ❯ ap_ "));
+        // Dark in its blink, the cursor keeps its cell
+        assert!(plain(&search_box("ap", "x", true, false, WIDTH)[1]).starts_with("│ ❯ ap  "));
         // Text too long for the box keeps its end, where the cursor is
-        let long = search_box(&"y".repeat(80), "x", true, 20);
+        let long = search_box(&"y".repeat(80), "x", true, true, 20);
         assert!(long.iter().all(|l| cell_len(l) == 20));
-        assert!(plain(&long[1]).ends_with("yy▌ │"), "{}", plain(&long[1]));
+        assert!(plain(&long[1]).ends_with("yy_ │"), "{}", plain(&long[1]));
     }
 
     #[test]
