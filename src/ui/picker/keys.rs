@@ -172,6 +172,7 @@ mod tests {
             path: path.to_string_lossy().into_owned(),
             id: "id".into(),
             end: true,
+            more_below: false,
         };
         let tmux = FakeTmux::silent();
         open(&tmux, &row);

@@ -25,7 +25,8 @@ pub use crate::ui::picker::draw::{
 
 /// How many of a folder's sessions open under it at once; the rest scroll into view.
 pub const SHOWN: usize = 5;
-/// How many of the latest sessions of any folder the recent entry lists.
+/// How many of the latest sessions of any folder the recent entry shows at once; the older
+/// scroll into view.
 pub const RECENT: usize = 10;
 /// The narrowest the list draws well: the landing page keeps this much beside its statistics,
 /// and the golden panels draw at it.
@@ -162,6 +163,8 @@ pub enum Row {
         id: String,
         /// Whether it is the last on show.
         end: bool,
+        /// Whether it is the last on show with more listed below.
+        more_below: bool,
     },
 }
 
@@ -289,9 +292,13 @@ pub struct Picker {
     found_scroll: usize,
     /// Whether the recent entry lists the latest sessions under it.
     pub recent_open: bool,
-    /// The indices in the sessions of the latest the recent entry lists, newest first; set with
-    /// the sessions.
-    latest: Vec<usize>,
+    /// How many sessions the recent entry lists: those whose folder is still there.
+    recent_count: usize,
+    /// How many of them are scrolled past.
+    recent_scroll: usize,
+    /// The newest of them, newest first, with the sessions' generation; ordered only as far as
+    /// the rows on show need.
+    latest: RefCell<(u64, Rc<[usize]>)>,
     /// The row the cursor was on when the first character was typed in a tree, to go back to
     /// once the text is cleared.
     typed_at: Option<Row>,
@@ -331,7 +338,9 @@ impl Picker {
             found_shown: SHOWN,
             found_scroll: 0,
             recent_open: false,
-            latest: Vec::new(),
+            recent_count: 0,
+            recent_scroll: 0,
+            latest: RefCell::default(),
             typed_at: None,
             recent: RefCell::default(),
             found: RefCell::default(),
@@ -351,12 +360,59 @@ impl Picker {
     /// for Enter to start a session there at once (the folder-tree spec's promise). The panel
     /// draws before it reads the history, so this cannot wait for [`Picker::new`].
     pub fn set_sessions(&mut self, sessions: Vec<Searchable>) {
+        // The recent session under the cursor, kept on show wherever the new order puts it
+        let followed = match self.recent_open.then(|| self.selected()).flatten() {
+            Some(Row::Recent { path, id, .. }) => Some((path, id)),
+            _ => None,
+        };
         self.sessions = sessions;
-        self.latest = latest(&self.sessions, RECENT);
         self.sessions_gen += 1;
+        self.recent_count = self.sessions.iter().filter(|s| !s.gone).count();
+        // Fewer sessions must not leave the list scrolled past its end
+        let last_start = self.recent_count.saturating_sub(RECENT);
+        self.recent_scroll = self.recent_scroll.min(last_start);
+        if let Some((path, id)) = followed {
+            self.follow_recent(&path, &id);
+        }
         if self.sessions_gen == 1 {
             self.select(|r| matches!(r, Row::Folder { .. }));
         }
+    }
+
+    /// Scrolls the recent sessions so the one of `path` and `id` is on show, the cursor on it;
+    /// nothing changes once it is no longer listed.
+    fn follow_recent(&mut self, path: &str, id: &str) {
+        let sessions = &self.sessions;
+        let Some(at) = (sessions.iter()).position(|s| !s.gone && s.id == id && s.path == path)
+        else {
+            return;
+        };
+        // Its place in the list: how many listed sessions come before it
+        let rank = (0..sessions.len())
+            .filter(|&i| !sessions[i].gone && newest_first(sessions, i, at).is_lt())
+            .count();
+        let lowest = (rank + 1).saturating_sub(RECENT);
+        self.recent_scroll = self.recent_scroll.clamp(lowest, rank);
+        self.select(|r| matches!(r, Row::Recent { path: p, id: i, .. } if p == path && i == id));
+    }
+
+    /// The first `need` of the sessions the recent entry lists, newest first, or all when fewer.
+    /// Ordered again only when the sessions change or the rows on show need more: the history
+    /// holds thousands of sessions and is read again on every minute tick.
+    fn latest(&self, need: usize) -> Rc<[usize]> {
+        let need = need.min(self.recent_count);
+        let mut cached = self.latest.borrow_mut();
+        let current = cached.0 == self.sessions_gen;
+        if !current || cached.1.len() < need {
+            // Room to scroll on without ordering them again at each step
+            let more = if current {
+                need.max(2 * cached.1.len())
+            } else {
+                need
+            };
+            *cached = (self.sessions_gen, latest(&self.sessions, more).into());
+        }
+        Rc::clone(&cached.1)
     }
 
     /// The folders read from disk for `root`'s tree.
@@ -651,7 +707,7 @@ impl Picker {
 
     /// Whether a session is left for the recent entry to list; with none it is left out.
     pub fn has_recent(&self) -> bool {
-        !self.latest.is_empty()
+        self.recent_count > 0
     }
 
     /// The recent entry, with the latest sessions of any folder under it while open; none while
@@ -663,14 +719,20 @@ impl Picker {
         }
         let mut out = vec![Row::RecentEntry];
         if self.recent_open {
-            let count = self.latest.len();
-            out.extend(self.latest.iter().enumerate().map(|(i, &index)| {
+            let count = self.recent_count;
+            let start = self.recent_scroll.min(count);
+            let stop = (start + RECENT).min(count);
+            // One past the rows on show tells whether more lie below
+            let latest = self.latest(stop + 1);
+            out.extend((start..stop).map(|i| {
+                let index = latest[i];
                 let session = &self.sessions[index];
                 Row::Recent {
                     index,
                     path: session.path.clone(),
                     id: session.id.clone(),
-                    end: i + 1 == count,
+                    end: i + 1 == stop,
+                    more_below: i + 1 == stop && stop < count,
                 }
             }));
         }
@@ -690,6 +752,7 @@ impl Picker {
             self.clear_search();
             self.recent_open = true;
         }
+        self.recent_scroll = 0;
         self.select(|r| matches!(r, Row::RecentEntry));
     }
 
@@ -762,6 +825,7 @@ impl Picker {
             // nothing is typed
             (Key::Left | Key::Backspace, Some(Row::RecentEntry | Row::Recent { .. })) => {
                 self.recent_open = false;
+                self.recent_scroll = 0;
                 self.select(|r| matches!(r, Row::RecentEntry));
             }
             (Key::Enter, Some(Row::Root { root, .. })) => self.close_entry(*root, row.as_ref()),
@@ -933,8 +997,8 @@ impl Picker {
         );
     }
 
-    /// Scrolls a folder's sessions, or the sessions found, when the cursor would leave them with
-    /// more that way.
+    /// Scrolls a folder's sessions, the sessions found or the recent ones, when the cursor would
+    /// leave them with more that way.
     ///
     /// Returns whether it scrolled, in which case the cursor stays on its line.
     fn scrolls(&mut self, row: Option<&Row>, key: Key) -> bool {
@@ -942,6 +1006,9 @@ impl Picker {
             Some(Row::Hit {
                 index, more_below, ..
             }) => return self.scrolls_found(*index, *more_below, key),
+            Some(Row::Recent {
+                index, more_below, ..
+            }) => return self.scrolls_recent(*index, *more_below, key),
             Some(Row::Session {
                 path,
                 folder,
@@ -967,17 +1034,37 @@ impl Picker {
     /// Scrolls the sessions found from the one at `index`, as [`Picker::scrolls`] does;
     /// `more_below` tells whether it is the last on show with more found below.
     fn scrolls_found(&mut self, index: usize, more_below: bool, key: Key) -> bool {
-        if key == Key::Down && more_below {
-            self.found_scroll += 1;
-            return true;
-        }
-        let first = self.found().get(self.found_scroll).map(|hit| hit.index);
-        if key == Key::Up && self.found_scroll > 0 && first == Some(index) {
-            self.found_scroll -= 1;
-            return true;
-        }
-        false
+        let first = self.found().get(self.found_scroll).map(|hit| hit.index) == Some(index);
+        scroll_step(&mut self.found_scroll, key, more_below, first)
     }
+
+    /// Scrolls the sessions the recent entry lists from the one at `index`, as
+    /// [`Picker::scrolls`] does; `more_below` tells whether it is the last on show with more
+    /// listed below.
+    fn scrolls_recent(&mut self, index: usize, more_below: bool, key: Key) -> bool {
+        let at = self.recent_scroll;
+        let first = self.latest(at + 1).get(at) == Some(&index);
+        scroll_step(&mut self.recent_scroll, key, more_below, first)
+    }
+}
+
+/// Scrolls a block of rows by one when the cursor would leave it with more that way: Down on
+/// the last on show with `more_below`, Up on the `first` on show with some scrolled past.
+///
+/// Returns whether it scrolled.
+fn scroll_step(scroll: &mut usize, key: Key, more_below: bool, first: bool) -> bool {
+    match key {
+        Key::Down if more_below => *scroll += 1,
+        Key::Up if first && *scroll > 0 => *scroll -= 1,
+        _ => return false,
+    }
+    true
+}
+
+/// Orders the sessions at `a` and `b` newest first, the earlier index first on a tie, so
+/// sessions as new as each other keep their places when read again.
+fn newest_first(sessions: &[Searchable], a: usize, b: usize) -> std::cmp::Ordering {
+    (sessions[b].last.total_cmp(&sessions[a].last)).then(a.cmp(&b))
 }
 
 /// The indices in `sessions` of the `count` last used, newest first, leaving out those whose
@@ -987,13 +1074,14 @@ fn latest(sessions: &[Searchable], count: usize) -> Vec<usize> {
         .filter(|(_, s)| !s.gone)
         .map(|(i, _)| i)
         .collect();
-    let newest = |a: &usize, b: &usize| sessions[*b].last.total_cmp(&sessions[*a].last);
+    let order = |a: &usize, b: &usize| newest_first(sessions, *a, *b);
     // Only the first `count` need an order: the history holds thousands of sessions
     if out.len() > count {
-        out.select_nth_unstable_by(count, newest);
+        out.select_nth_unstable_by(count, order);
         out.truncate(count);
     }
-    out.sort_by(newest);
+    // The order is total, ties broken by index, so the unstable sort gives one result
+    out.sort_unstable_by(order);
     out
 }
 
@@ -2160,8 +2248,9 @@ pub(crate) mod tests {
         assert_eq!((p.query.as_str(), p.recent_open), ("w", false));
     }
 
-    #[test]
-    fn the_recent_entry_lists_the_ten_latest() {
+    /// The test picker with twelve sessions for the recent entry, `r0` the newest, the entry
+    /// open.
+    fn twelve_recent() -> Picker {
         let mut p = picker(false);
         let sessions = (0..12)
             .map(|i| searchable(&format!("r{i}"), "t", "/w/api", f64::from(i), &[]))
@@ -2169,8 +2258,129 @@ pub(crate) mod tests {
             .collect();
         p.set_sessions(sessions);
         p.key(Key::Recent);
-        let want: Vec<String> = (0..RECENT).map(|i| format!("r{i}")).collect();
-        assert_eq!(recent_ids(&mut p), want);
+        p
+    }
+
+    /// The ids `r{from}` up to `r{to}`, excluded.
+    fn ids(from: usize, to: usize) -> Vec<String> {
+        (from..to).map(|i| format!("r{i}")).collect()
+    }
+
+    /// Where each recent row on show is: (last on show, more listed below).
+    fn recent_marks(p: &mut Picker) -> Vec<(bool, bool)> {
+        let mark = |r: Row| match r {
+            Row::Recent {
+                end, more_below, ..
+            } => Some((end, more_below)),
+            _ => None,
+        };
+        p.shown().into_iter().filter_map(mark).collect()
+    }
+
+    #[test]
+    fn the_recent_entry_shows_the_ten_latest_and_marks_more_below() {
+        let mut p = twelve_recent();
+        assert_eq!(recent_ids(&mut p), ids(0, RECENT));
+        let marks = recent_marks(&mut p);
+        assert!(marks[..RECENT - 1].iter().all(|&m| m == (false, false)));
+        assert_eq!(marks[RECENT - 1], (true, true));
+    }
+
+    #[test]
+    fn down_past_the_last_recent_row_scrolls_to_older_sessions() {
+        let mut p = twelve_recent();
+        for _ in 0..RECENT {
+            p.key(Key::Down);
+        }
+        let last = p.selected();
+        assert!(matches!(&last, Some(Row::Recent { id, .. }) if id == "r9"));
+        // The cursor stays on the last line while older sessions scroll in under it
+        p.key(Key::Down);
+        assert_eq!(recent_ids(&mut p), ids(1, RECENT + 1));
+        assert!(matches!(p.selected(), Some(Row::Recent { id, .. }) if id == "r10"));
+        p.key(Key::Down);
+        assert_eq!(recent_ids(&mut p), ids(2, 12));
+        // The oldest closes the branch, with no more below; Down then leaves for the folders
+        assert_eq!(recent_marks(&mut p)[RECENT - 1], (true, false));
+        p.key(Key::Down);
+        assert_eq!(recent_ids(&mut p), ids(2, 12));
+        assert!(matches!(p.selected(), Some(Row::Folder { .. })));
+    }
+
+    #[test]
+    fn up_past_the_first_recent_row_scrolls_back_to_newer_sessions() {
+        let mut p = twelve_recent();
+        for _ in 0..RECENT + 2 {
+            p.key(Key::Down);
+        }
+        // Up to the first line on show, then past it twice: back to the newest
+        for _ in 0..RECENT - 1 {
+            p.key(Key::Up);
+        }
+        assert!(matches!(p.selected(), Some(Row::Recent { id, .. }) if id == "r2"));
+        p.key(Key::Up);
+        p.key(Key::Up);
+        assert_eq!(recent_ids(&mut p), ids(0, RECENT));
+        assert!(matches!(p.selected(), Some(Row::Recent { id, .. }) if id == "r0"));
+        p.key(Key::Up);
+        assert_eq!(p.selected(), Some(Row::RecentEntry));
+    }
+
+    #[test]
+    fn closing_the_recent_entry_forgets_its_scroll() {
+        let mut p = twelve_recent();
+        for _ in 0..RECENT + 1 {
+            p.key(Key::Down);
+        }
+        p.key(Key::Left);
+        p.key(Key::Right);
+        assert_eq!(recent_ids(&mut p), ids(0, RECENT));
+        // Fewer sessions read again (`r0` went away) leave no gap below the last, which closes
+        // the branch
+        for _ in 0..RECENT + 2 {
+            p.key(Key::Down);
+        }
+        let mut fewer = p.sessions.clone();
+        fewer.truncate(RECENT + 1);
+        p.set_sessions(fewer);
+        assert_eq!(recent_ids(&mut p), ids(2, 12));
+        assert_eq!(recent_marks(&mut p)[RECENT - 1], (true, false));
+    }
+
+    #[test]
+    fn sessions_read_again_keep_the_selected_recent_one_on_show() {
+        let mut p = twelve_recent();
+        for _ in 0..RECENT + 2 {
+            p.key(Key::Down);
+        }
+        let selected = p.selected();
+        assert!(matches!(&selected, Some(Row::Recent { id, .. }) if id == "r11"));
+        // Five newer sessions push it below the rows on show: the list scrolls after it
+        let mut sessions = p.sessions.clone();
+        sessions.extend(
+            (0..5).map(|i| searchable(&format!("n{i}"), "t", "/w/api", -1.0 - f64::from(i), &[])),
+        );
+        p.set_sessions(sessions.clone());
+        assert_eq!(p.selected(), selected);
+        assert_eq!(recent_ids(&mut p).last().map(String::as_str), Some("r11"));
+        // Gone up to the newest, it scrolls back up to it
+        sessions.iter_mut().find(|s| s.id == "r11").unwrap().last += 1000.0;
+        p.set_sessions(sessions);
+        assert!(p.selected().unwrap().same_line(&selected.unwrap()));
+        assert_eq!(recent_ids(&mut p)[0], "r11");
+    }
+
+    #[test]
+    fn sessions_as_new_as_each_other_keep_their_order() {
+        let mut p = picker(false);
+        let sessions: Vec<Searchable> = (0..30)
+            .map(|i| searchable(&format!("r{i}"), "t", "/w/api", 60.0, &[]))
+            .collect();
+        p.set_sessions(sessions.clone());
+        p.key(Key::Recent);
+        assert_eq!(recent_ids(&mut p), ids(0, RECENT));
+        p.set_sessions(sessions);
+        assert_eq!(recent_ids(&mut p), ids(0, RECENT));
     }
 
     #[test]
@@ -2190,6 +2400,7 @@ pub(crate) mod tests {
             path: "/p".into(),
             id: "id".into(),
             end: true,
+            more_below: false,
         };
         assert_eq!(command(&row).unwrap(), ["-c", "/p", "claude --resume id"]);
         assert_eq!(command(&Row::RecentEntry), None);

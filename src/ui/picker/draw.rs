@@ -167,17 +167,31 @@ fn recent_entry_line(open: bool, width: usize) -> Line<'static> {
 }
 
 /// One of the latest sessions under the recent entry: a branch, its title, its folder's name in
-/// grey and its age, laid out as [`any_folder_line`] does.
+/// grey and its age, laid out as [`any_folder_line`] does. The last on show, with more listed
+/// below, starts with the mark that more lie below, as a folder's sessions do.
 ///
 /// # Arguments
 /// * `session`: the session.
 /// * `end`: whether it is the last on show.
+/// * `more_below`: whether more are listed below it.
 /// * `now`: current time as a Unix timestamp.
 /// * `width`: columns available.
-fn recent_line(session: &Searchable, end: bool, now: f64, width: usize) -> Line<'static> {
-    let branch = if end { "└ " } else { "├ " };
+fn recent_line(
+    session: &Searchable,
+    end: bool,
+    more_below: bool,
+    now: f64,
+    width: usize,
+) -> Line<'static> {
+    let branch = if more_below {
+        format!("{MORE} ")
+    } else if end {
+        "└ ".to_owned()
+    } else {
+        "├ ".to_owned()
+    };
     let tail = ljust(&words::age(session.last, now), AGE_WIDTH);
-    let lead = styled(&[("     ", INK), (branch, FAINT)]);
+    let lead = styled(&[("     ", INK), (&branch, FAINT)]);
     any_folder_line(lead, session, "", tail, width)
 }
 
@@ -304,9 +318,15 @@ fn row_lines(
         }
         let drawn: Vec<Line<'static>> = match row {
             Row::RecentEntry => vec![recent_entry_line(picker.recent_open, width)],
-            Row::Recent { index, end, .. } => {
+            Row::Recent {
+                index,
+                end,
+                more_below,
+                ..
+            } => {
                 let session = picker.sessions.get(*index);
-                vec![session.map_or_else(Line::default, |s| recent_line(s, *end, now, width))]
+                let line = |s| recent_line(s, *end, *more_below, now, width);
+                vec![session.map_or_else(Line::default, line)]
             }
             Row::Path { path } => {
                 let open = words::fit(&format!("open {path}"), width.saturating_sub(5));
@@ -1206,7 +1226,7 @@ mod tests {
     fn a_narrow_recent_line_cuts_the_title_before_the_folder() {
         let title = "Dashboard de terminal em Rust para dispositivos";
         let session = searchable("a", title, "/w/vehicle.k265", 7200.0, &[]);
-        let line = recent_line(&session, false, NOW, WIDTH);
+        let line = recent_line(&session, false, false, NOW, WIDTH);
         let text = plain(&line);
         assert_eq!(cell_len(&line), WIDTH, "{text}");
         assert!(text.starts_with("     ├ Dashboard"), "{text}");
@@ -1220,10 +1240,27 @@ mod tests {
         assert_eq!(name.style, INACTIVE);
         // A folder name too long for half the room is cut too
         let path = "/w/a-folder-with-a-really-long-name-indeed";
-        let line = recent_line(&searchable("a", "short", path, 60.0, &[]), true, NOW, WIDTH);
+        let line = recent_line(
+            &searchable("a", "short", path, 60.0, &[]),
+            true,
+            false,
+            NOW,
+            WIDTH,
+        );
         assert!(cell_len(&line) <= WIDTH, "{}", plain(&line));
         assert!(
             plain(&line).starts_with("     └ short  a-folder"),
+            "{}",
+            plain(&line)
+        );
+    }
+
+    #[test]
+    fn the_last_recent_line_on_show_marks_more_below() {
+        let session = searchable("a", "short", "/w/api", 60.0, &[]);
+        let line = recent_line(&session, true, true, NOW, WIDTH);
+        assert!(
+            plain(&line).starts_with("     ▼ short  api"),
             "{}",
             plain(&line)
         );
