@@ -52,6 +52,8 @@ pub const WARNING: Style = Style::new().fg(Color::Rgb(0xff, 0xc1, 0x07));
 pub const PERMISSION: Style = Style::new().fg(Color::Rgb(0xb1, 0xb9, 0xf9));
 /// Inactive grey.
 pub const INACTIVE: Style = Style::new().fg(Color::Rgb(0x99, 0x99, 0x99));
+/// Blue, for what the owner typed, as the search's prompts source.
+pub const BLUE: Style = Style::new().fg(Color::Rgb(0x7a, 0xa2, 0xf7));
 /// Subtle dark grey, for empty bar cells.
 pub const SUBTLE: Style = Style::new().fg(Color::Rgb(0x50, 0x50, 0x50));
 /// The mascot's colour: Claude's orange.

@@ -2,9 +2,11 @@
 //! opens for Alt+n.
 //!
 //! It draws its search line first, then reads the history, which takes a moment when long. It
-//! ends on Esc, Ctrl+C or Ctrl+Q, and once Enter opened a window.
+//! ends on Esc, Ctrl+C or Ctrl+Q, and once Enter opened a window. It reads Claude's replies
+//! from their index, refreshes the index in the background and reads it again once rewritten.
 
 use std::collections::HashSet;
+use std::path::Path;
 
 use anyhow::Context;
 use crossterm::event::KeyCode;
@@ -13,14 +15,14 @@ use ratatui::widgets::Paragraph;
 use crate::claude::history::HistoryReader;
 use crate::claude::hook;
 use crate::claude::transcript::Titles;
+use crate::core::paths;
 use crate::core::state::unix_now;
 use crate::term::tmux::{Cli, Runner};
-use crate::ui::folders::Scan;
+use crate::ui::folders::{ReplyIndex, Scan};
 use crate::ui::pane::{self, App, LogOnce, Step};
 use crate::ui::picker::keys::{open, picker_key, quits};
-use crate::ui::picker::{self, Folder, Picker};
+use crate::ui::picker::{self, Picker};
 use crate::ui::runtime::{Msg, Runtime, Schedule, Screen};
-use crate::ui::search::Searchable;
 use crate::ui::usage::Reader;
 
 /// Runs the panel in the terminal this process runs in, until the user leaves it.
@@ -32,32 +34,35 @@ pub fn main_panel() -> anyhow::Result<()> {
     let mut runtime = Runtime::start().context("cannot start the event loop")?;
     let mut screen = Screen::enter().context("cannot set the terminal up")?;
     let mut app = Panel::new(Box::new(Cli::default()), Picker::default());
+    app.scan = Scan::new(Titles::new(true));
+    app.index = ReplyIndex::new(paths::state_dir());
     // Reading the history takes a moment on a long one: the search line comes first
     app.update(unix_now(), &mut runtime, &mut screen);
-    let (folders, sessions) = folders(unix_now());
-    app.picker.folders = folders;
-    app.picker.set_sessions(sessions);
+    let now = unix_now();
+    let mut history = HistoryReader::new(true);
+    history.load();
+    let live = hook::live_sessions(now).into_iter().map(|r| r.id).collect();
+    // Before the refresh starts, so its rewrite is not missed
+    if let Some(dir) = app.index.dir() {
+        // A failed watch only means the replies come with the next panel
+        let _ = runtime.watch(dir);
+    }
+    app.load(&history, &mut Reader::new(), live, now);
     app.update(unix_now(), &mut runtime, &mut screen);
     pane::run(&mut app, &mut runtime, &mut screen);
     Ok(())
-}
-
-/// The folders Claude ran in that still exist, last used first, and the sessions to search,
-/// none of them open now; the history and the titles read are kept on disk for the next panel.
-fn folders(now: f64) -> (Vec<Folder>, Vec<Searchable>) {
-    let mut history = HistoryReader::new(true);
-    history.load();
-    let mut usage = Reader::new();
-    let totals = usage.totals(history.sessions(), history.generation(), now);
-    let open: HashSet<String> = hook::live_sessions(now).into_iter().map(|r| r.id).collect();
-    let mut scan = Scan::new(Titles::new(true));
-    pane::folders(&history, &mut scan, &totals.per_session, &open)
 }
 
 /// The panel: the folder list, and the server it opens windows in.
 struct Panel {
     tmux: Box<dyn Runner>,
     picker: Picker,
+    /// The history's sessions, kept to search Claude's replies once their index is rewritten.
+    scan: Scan,
+    /// The sessions open now, not offered to resume.
+    live: HashSet<String>,
+    /// Claude's replies, for the search; reads and builds nothing until given a folder.
+    index: ReplyIndex,
     /// Wakes the panel by itself only to blink the search cursor.
     schedule: Schedule,
     draw_error: LogOnce,
@@ -68,6 +73,9 @@ impl Panel {
         Panel {
             tmux,
             picker,
+            scan: Scan::new(Titles::new(false)),
+            live: HashSet::new(),
+            index: ReplyIndex::default(),
             // The popup is on screen while it runs; the search cursor blinks from the start
             schedule: Schedule {
                 visible: true,
@@ -76,6 +84,44 @@ impl Panel {
             },
             draw_error: LogOnce::new("new"),
         }
+    }
+
+    /// Lists the folders of `history` that still exist, last used first, and the sessions to
+    /// search, none of those in `live`; `usage` adds up their spend at `now`. Starts a refresh
+    /// of the replies' index, which the panel reads again once it is rewritten.
+    fn load(
+        &mut self,
+        history: &HistoryReader,
+        usage: &mut Reader,
+        live: HashSet<String>,
+        now: f64,
+    ) {
+        let totals = usage.totals(history.sessions(), history.generation(), now);
+        self.live = live;
+        self.index.read();
+        let (folders, sessions) = pane::folders(
+            history,
+            &mut self.scan,
+            &self.index,
+            &totals.per_session,
+            &self.live,
+        );
+        self.picker.folders = folders;
+        self.picker.set_sessions(sessions);
+        self.picker.indexing = self.index.indexing();
+        self.index.refresh(self.scan.transcripts());
+    }
+
+    /// Reads the replies' index again after a change at `path`; returns whether the sessions
+    /// searched changed.
+    fn changed(&mut self, path: &Path) -> bool {
+        if !self.index.changed(path) || !self.index.read() {
+            return false;
+        }
+        self.picker
+            .set_sessions(self.scan.searchable(&self.live, &self.index));
+        self.picker.indexing = self.index.indexing();
+        true
     }
 
     /// What a message does to the panel.
@@ -95,7 +141,8 @@ impl Panel {
                 }
             }
             Msg::Resize => Step::Draw,
-            // Clicks do nothing, and nothing is watched
+            Msg::Changed(path) if self.changed(&path) => Step::Draw,
+            // Clicks do nothing
             Msg::Mouse(_) | Msg::Changed(_) => Step::Wait,
         }
     }
@@ -130,14 +177,21 @@ impl App for Panel {
 #[cfg(test)]
 mod tests {
 
+    use std::collections::HashSet;
+
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
+    use crate::claude::history::HistoryReader;
+    use crate::claude::replies::Replies;
+    use crate::claude::transcript::{transcript_path_in, Titles};
     use crate::term::tmux::fake::FakeTmux;
+    use crate::ui::folders::{ReplyIndex, Scan};
     use crate::ui::pane::{App, Step};
     use crate::ui::panel_app::Panel;
     use crate::ui::picker::{Folder, Picker, Root, Row, Session};
     use crate::ui::runtime::{Msg, Runtime};
-    use crate::ui::search::Searchable;
+    use crate::ui::search::{self, Searchable};
+    use crate::ui::usage::Reader;
 
     const NOW: f64 = 1_700_000_000.0;
 
@@ -269,7 +323,7 @@ mod tests {
         let web = t.path().to_string_lossy().into_owned();
         let session = |id: &str, path: &str, last| {
             let (id, path) = (id.to_owned(), path.to_owned());
-            Searchable::new(id, "t".into(), path, last, false, true, &[])
+            Searchable::new(id, "t".into(), path, last, false, true, &[], None)
         };
         picker.set_sessions(vec![
             session("old", "/w/api", NOW - 99.0),
@@ -331,5 +385,50 @@ mod tests {
         let (mut panel, _, _) = drive(&[]);
         let mut runtime = Runtime::headless().unwrap();
         assert_eq!(panel.handle(Msg::Resize, NOW, &mut runtime), Step::Draw);
+    }
+
+    #[test]
+    fn the_panel_searches_replies_from_the_stored_index() {
+        let t = tempfile::tempdir().unwrap();
+        let (config, state) = (t.path().join("config"), t.path().join("state"));
+        let project = t.path().join("api");
+        for dir in [&config, &state, &project] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let line = serde_json::json!({
+            "sessionId": "s9", "project": project, "timestamp": 1000, "display": "first"
+        });
+        std::fs::write(config.join("history.jsonl"), format!("{line}\n")).unwrap();
+        let load = || {
+            let picker = Picker::new(Box::new(|_| false));
+            let mut panel = Panel::new(Box::new(FakeTmux::silent()), picker);
+            panel.scan = Scan::in_dir(Titles::new(false), config.clone());
+            panel.index = ReplyIndex::new(state.clone());
+            let mut history = HistoryReader::with_dirs(false, config.clone(), state.clone());
+            history.load();
+            let mut usage = Reader::in_dir(t.path().join("journal"));
+            panel.load(&history, &mut usage, HashSet::new(), NOW);
+            panel.index.wait();
+            panel
+        };
+        let found = |panel: &Panel| search::hits(panel.picker.sessions(), "zebracorn").hits;
+        // No index stored
+        let panel = load();
+        assert!(panel.picker.indexing);
+        assert_eq!(panel.picker.sessions().len(), 1);
+        assert!(found(&panel).is_empty());
+        let transcript = transcript_path_in(&config, "s9", &project.to_string_lossy());
+        std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
+        let reply = serde_json::json!({"type": "assistant", "message": {"content": [
+            {"type": "text", "text": "a zebracorn"}]}});
+        std::fs::write(&transcript, format!("{reply}\n")).unwrap();
+        let mut replies = Replies::default();
+        replies.refresh(&[("s9".to_owned(), transcript)]);
+        replies.save(&state).unwrap();
+        let panel = load();
+        assert!(!panel.picker.indexing);
+        let hits = found(&panel);
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].sources, [false, false, true]);
     }
 }

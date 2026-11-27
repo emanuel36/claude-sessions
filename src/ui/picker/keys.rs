@@ -13,13 +13,16 @@ pub fn quits(key: &KeyEvent) -> bool {
 }
 
 /// The key the folder list takes for a key press, if any: arrows, Enter, Backspace, Ctrl+n,
-/// Ctrl+o and Ctrl+r for the entries, and a character typed with no modifier but Shift.
+/// Ctrl+o and Ctrl+r for the entries, Tab and Shift+Tab for the search's tabs, and a character
+/// typed with no modifier but Shift.
 pub fn picker_key(key: &KeyEvent) -> Option<picker::Key> {
     let ctrl = key.modifiers == KeyModifiers::CONTROL;
     Some(match key.code {
         KeyCode::Char('n') if ctrl => picker::Key::Entry(picker::Root::New),
         KeyCode::Char('o') if ctrl => picker::Key::Entry(picker::Root::Open),
         KeyCode::Char('r') if ctrl => picker::Key::Recent,
+        KeyCode::Tab => picker::Key::Tab,
+        KeyCode::BackTab => picker::Key::BackTab,
         KeyCode::Up => picker::Key::Up,
         KeyCode::Down => picker::Key::Down,
         KeyCode::Left => picker::Key::Left,
@@ -69,6 +72,7 @@ mod tests {
     use crate::term::tmux::fake::FakeTmux;
     use crate::ui::picker::keys::{open, open_with, picker_key, quits};
     use crate::ui::picker::{Key, Root, Row};
+    use crate::ui::search::{Hit, Source};
 
     fn key(code: KeyCode) -> KeyEvent {
         KeyEvent::new(code, KeyModifiers::NONE)
@@ -99,7 +103,9 @@ mod tests {
         assert_eq!(picker_key(&ctrl('n')), Some(Key::Entry(Root::New)));
         assert_eq!(picker_key(&ctrl('o')), Some(Key::Entry(Root::Open)));
         assert_eq!(picker_key(&ctrl('r')), Some(Key::Recent));
-        assert_eq!(picker_key(&key(KeyCode::Tab)), None);
+        assert_eq!(picker_key(&key(KeyCode::Tab)), Some(Key::Tab));
+        let back = KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT);
+        assert_eq!(picker_key(&back), Some(Key::BackTab));
         assert_eq!(picker_key(&key(KeyCode::Esc)), None);
     }
 
@@ -115,7 +121,11 @@ mod tests {
     /// A session found in the folder `path`, whose id is `id`.
     fn hit_row(path: &std::path::Path) -> Row {
         Row::Hit {
-            index: 0,
+            hit: Hit {
+                index: 0,
+                sources: [true; 3],
+                best: Some(Source::Title),
+            },
             path: path.to_string_lossy().into_owned(),
             id: "id".into(),
             more_below: false,

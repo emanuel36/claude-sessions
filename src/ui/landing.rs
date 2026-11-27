@@ -156,6 +156,7 @@ pub fn screen(
     ));
     left.push(Line::default());
     let room = height.saturating_sub(TOP + 2).max(1);
+    picker.fit_found(room);
     let shown = picker.shown();
     left.extend(list_lines(picker, &shown, now, room, list_width));
     let rows = height.saturating_sub(2);
@@ -313,7 +314,7 @@ mod tests {
         assert_eq!(idle[3], format!("╰{border}╯"));
         assert_eq!(idle[4], "");
         // While searching, nothing typed yet: the panel's placeholder after the cursor
-        assert!(box_of(&mut p, true)[2].starts_with("│ ❯ _Search folders…"));
+        assert!(box_of(&mut p, true)[2].starts_with("│ ❯ _Search folders and sessions…"));
         p.query = "ap".into();
         assert!(box_of(&mut p, true)[2].starts_with("│ ❯ ap_ "));
         // A search ended keeps its text, with no cursor

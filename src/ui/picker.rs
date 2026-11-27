@@ -13,7 +13,7 @@ use serde::Deserialize;
 
 use crate::core::paths;
 use crate::shell;
-use crate::ui::search::{self, Hit, Searchable};
+use crate::ui::search::{self, Found, Hit, Searchable, Source};
 use crate::ui::tree::{self, Disk};
 
 mod draw;
@@ -83,6 +83,9 @@ type Recent = HashMap<String, f64>;
 /// last use.
 type History = (usize, u64);
 
+/// The sessions found in a tab, with the hash of the search and the tab they were picked for.
+type Tabbed = (Option<(u64, Option<Source>)>, Rc<[Hit]>);
+
 /// A line of the list.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Row {
@@ -142,8 +145,8 @@ pub enum Row {
     },
     /// A session of any folder that the typed text found.
     Hit {
-        /// The session's index in the sessions searched.
-        index: usize,
+        /// The session's index in the sessions searched and the sources that matched.
+        hit: Hit,
         /// Its folder's path.
         path: String,
         /// The session id.
@@ -255,6 +258,10 @@ pub enum Key {
     Entry(Root),
     /// Opens the recent entry, leaving the search, or closes it.
     Recent,
+    /// Shows the sessions found in the next source holding any.
+    Tab,
+    /// Shows the sessions found in the previous source holding any.
+    BackTab,
 }
 
 /// What the user did in the list: the search, the selected row and the open folders.
@@ -288,6 +295,10 @@ pub struct Picker {
     sessions_gen: u64,
     /// How many of the sessions found show at once; the rest scroll into view.
     pub found_shown: usize,
+    /// Whether no index of Claude's replies was read yet, so they cannot be searched.
+    pub indexing: bool,
+    /// The source whose sessions found show, all of them when `None`; see [`Picker::tab`].
+    tab: Option<Source>,
     /// How many of the sessions found are scrolled past.
     found_scroll: usize,
     /// Whether the recent entry lists the latest sessions under it.
@@ -308,7 +319,9 @@ pub struct Picker {
     /// from.
     recent: RefCell<(Option<History>, Rc<Recent>)>,
     /// The sessions found, with a hash of the text and the sessions' generation.
-    found: RefCell<(Option<u64>, Rc<[Hit]>)>,
+    found: RefCell<(Option<u64>, Rc<Found>)>,
+    /// Those of them in the tab on show.
+    tabbed: RefCell<Tabbed>,
 }
 
 impl Default for Picker {
@@ -338,6 +351,8 @@ impl Picker {
             sessions: Vec::new(),
             sessions_gen: 0,
             found_shown: SHOWN,
+            indexing: true,
+            tab: None,
             found_scroll: 0,
             recent_open: false,
             recent_count: 0,
@@ -347,6 +362,7 @@ impl Picker {
             cursor_lit: true,
             recent: RefCell::default(),
             found: RefCell::default(),
+            tabbed: RefCell::default(),
         }
     }
 
@@ -672,20 +688,105 @@ impl Picker {
         }
     }
 
-    /// The sessions the typed text finds, ranked; none while the text is typed in a tree.
-    /// Searched again only when the text or the sessions change.
-    pub fn found(&self) -> Rc<[Hit]> {
+    /// The hash the sessions found are cached under: of the text and the sessions'
+    /// generation; `None` while nothing is searched: text typed in a tree, or blank text.
+    fn found_key(&self) -> Option<u64> {
         if self.anchor.is_some() || self.query.split_whitespace().next().is_none() {
-            return Rc::default();
+            return None;
         }
         let mut state = DefaultHasher::new();
         (self.sessions_gen, &self.query).hash(&mut state);
-        let key = Some(state.finish());
+        Some(state.finish())
+    }
+
+    /// Every session the typed text finds, newest first, whatever the tab; none while the text
+    /// is typed in a tree. Searched again only when the text or the sessions change.
+    pub fn found_all(&self) -> Rc<Found> {
+        let Some(key) = self.found_key() else {
+            return Rc::default();
+        };
         let mut cached = self.found.borrow_mut();
-        if cached.0 != key {
-            *cached = (key, search::hits(&self.sessions, &self.query).into());
+        if cached.0 != Some(key) {
+            *cached = (
+                Some(key),
+                Rc::new(search::hits(&self.sessions, &self.query)),
+            );
         }
         Rc::clone(&cached.1)
+    }
+
+    /// The tab on show: the source whose sessions found show, or `None` for All. A tab left
+    /// with no session, as when the sessions change under it, shows All.
+    pub fn tab(&self) -> Option<Source> {
+        let tab = self.tab?;
+        (search::count(&self.found_all(), Some(tab)) > 0).then_some(tab)
+    }
+
+    /// The sessions found in the tab on show, newest first.
+    pub fn found(&self) -> Rc<[Hit]> {
+        let all = self.found_all();
+        let Some(key) = self.found_key() else {
+            return Rc::default();
+        };
+        let tab = self.tab();
+        let mut cached = self.tabbed.borrow_mut();
+        if cached.0 != Some((key, tab)) {
+            let hits = all
+                .hits
+                .iter()
+                .filter(|h| tab.is_none_or(|s| h.sources[s.index()]));
+            *cached = (Some((key, tab)), hits.copied().collect());
+        }
+        Rc::clone(&cached.1)
+    }
+
+    /// Moves to the next tab holding a session found, or the previous one, the cursor on its
+    /// first session; All always holds them all. Does nothing while nothing is found.
+    fn next_tab(&mut self, forward: bool) {
+        let all = self.found_all();
+        if all.hits.is_empty() {
+            return;
+        }
+        let order = [
+            None,
+            Some(Source::Title),
+            Some(Source::You),
+            Some(Source::Claude),
+        ];
+        let at = order.iter().position(|&t| t == self.tab()).unwrap_or(0);
+        let mut others = (1..order.len()).map(|step| {
+            let offset = if forward { step } else { order.len() - step };
+            order[(at + offset) % order.len()]
+        });
+        // Words spread over sources leave every source's tab empty: All stays
+        let next = others.find(|&t| t.is_none() || search::count(&all, t) > 0);
+        self.tab = next.flatten();
+        self.found_scroll = 0;
+        self.select(|r| matches!(r, Row::Hit { .. }));
+    }
+
+    /// Shows as many sessions found as fit in `room` lines of the list, one line each, between
+    /// the lines over them (a typed path, the line saying the matches are close and the tab
+    /// row) and the detail box under them, when the list holds one.
+    pub fn fit_found(&mut self, room: usize) {
+        let found = self.found_all();
+        if found.hits.is_empty() {
+            return;
+        }
+        let over = self.found_over();
+        let detail = draw::detail_space(room, over);
+        // One line each
+        self.found_shown = room.saturating_sub(over + detail).max(1);
+    }
+
+    /// The lines of the list over the sessions found: the typed path's row, the line saying
+    /// the matches are close and the tab row.
+    fn found_over(&self) -> usize {
+        let typed = self.query.trim();
+        let path = (typed.starts_with('/') || typed.starts_with('~')) && (self.is_dir)(typed);
+        let folder = self.folders.iter().any(|f| matches(f, &self.query));
+        // The tab row, the close-matches line, a typed path, then a rule and a folder's two lines
+        1 + usize::from(self.found_all().close) + usize::from(path) + 3 * usize::from(folder)
     }
 
     /// The rows of the sessions `found` that are on show.
@@ -699,7 +800,7 @@ impl Picker {
             .filter_map(|(i, hit)| {
                 let session = self.sessions.get(hit.index)?;
                 Some(Row::Hit {
-                    index: hit.index,
+                    hit: *hit,
                     path: session.path.clone(),
                     id: session.id.clone(),
                     more_below: start + i + 1 == stop && stop < count,
@@ -901,6 +1002,7 @@ impl Picker {
             Key::Backspace | Key::Char(_) => self.typed(key, row.as_ref()),
             Key::Entry(root) => self.toggle(root),
             Key::Recent => self.toggle_recent(),
+            Key::Tab | Key::BackTab => self.next_tab(key == Key::Tab),
         }
         self.shown();
         None
@@ -912,6 +1014,8 @@ impl Picker {
     /// ([`Picker::anchor_of`]); clearing the text returns to the tree as it was.
     fn typed(&mut self, key: Key, row: Option<&Row>) {
         self.found_scroll = 0;
+        // New text is searched in every source
+        self.tab = None;
         if let Key::Char(c) = key {
             if self.query.is_empty() {
                 self.anchor = row.and_then(|r| self.anchor_of(r));
@@ -990,6 +1094,7 @@ impl Picker {
     fn clear_search(&mut self) {
         self.query.clear();
         self.found_scroll = 0;
+        self.tab = None;
         self.anchor = None;
     }
 
@@ -1007,8 +1112,8 @@ impl Picker {
     fn scrolls(&mut self, row: Option<&Row>, key: Key) -> bool {
         let (path, folder, index, end) = match row {
             Some(Row::Hit {
-                index, more_below, ..
-            }) => return self.scrolls_found(*index, *more_below, key),
+                hit, more_below, ..
+            }) => return self.scrolls_found(hit.index, *more_below, key),
             Some(Row::Recent {
                 index, more_below, ..
             }) => return self.scrolls_recent(*index, *more_below, key),
@@ -1162,7 +1267,7 @@ pub(crate) mod tests {
     use crate::ui::picker::{
         command, is_entry, tilde, Folder, Key, Picker, Root, Row, Session, RECENT,
     };
-    use crate::ui::search::Searchable;
+    use crate::ui::search::{Hit, Searchable, Source};
 
     pub(super) const NOW: f64 = 1_700_000_000.0;
 
@@ -1931,7 +2036,72 @@ pub(crate) mod tests {
     ) -> Searchable {
         let prompts: Vec<String> = prompts.iter().map(|p| (*p).to_owned()).collect();
         let (id, title, path) = (id.to_owned(), title.to_owned(), path.to_owned());
-        Searchable::new(id, title, path, NOW - ago, false, true, &prompts)
+        Searchable::new(id, title, path, NOW - ago, false, true, &prompts, None)
+    }
+
+    /// A session of `/w/cv` to search, as [`searchable`], with Claude's `replies` indexed.
+    pub(super) fn replied(
+        id: &str,
+        title: &str,
+        ago: f64,
+        prompts: &[&str],
+        replies: &str,
+    ) -> Searchable {
+        let prompts: Vec<String> = prompts.iter().map(|p| (*p).to_owned()).collect();
+        let (id, title) = (id.to_owned(), title.to_owned());
+        let replies = Some(Rc::from(replies));
+        Searchable::new(
+            id,
+            title,
+            "/w/cv".into(),
+            NOW - ago,
+            false,
+            true,
+            &prompts,
+            replies,
+        )
+    }
+
+    #[test]
+    fn tab_moves_through_non_empty_tabs() {
+        let mut p = picker(false);
+        p.indexing = false;
+        p.set_sessions(vec![
+            replied("y", "one", 60.0, &["adb"], ""),
+            replied("c", "two", 120.0, &[], "adb"),
+        ]);
+        type_text(&mut p, "adb");
+        assert_eq!(p.tab(), None);
+        // No session by title: Tab skips its tab
+        p.key(Key::Tab);
+        assert_eq!(p.tab(), Some(Source::You));
+        assert_eq!(hit_ids(&mut p), ["y"]);
+        assert_eq!(p.selected().and_then(hit_id).as_deref(), Some("y"));
+        p.key(Key::BackTab);
+        assert_eq!(p.tab(), None);
+        p.key(Key::BackTab);
+        assert_eq!(p.tab(), Some(Source::Claude));
+        assert_eq!(hit_ids(&mut p), ["c"]);
+        p.key(Key::Tab);
+        assert_eq!(p.tab(), None);
+        // A character typed searches every source again
+        p.key(Key::Tab);
+        type_text(&mut p, " ");
+        assert_eq!(p.tab(), None);
+        assert_eq!(hit_ids(&mut p), ["y", "c"]);
+    }
+
+    #[test]
+    fn a_tab_left_empty_shows_all() {
+        let mut p = picker(false);
+        p.indexing = false;
+        p.set_sessions(vec![replied("y", "one", 60.0, &["adb"], "adb")]);
+        type_text(&mut p, "adb");
+        p.key(Key::BackTab);
+        assert_eq!(p.tab(), Some(Source::Claude));
+        p.set_sessions(vec![replied("y", "one", 60.0, &["adb"], "")]);
+        assert_eq!(p.tab(), None);
+        assert_eq!(hit_ids(&mut p), ["y"]);
     }
 
     /// The test picker, searching two LinkedIn sessions of `/w/cv` and one about something else.
@@ -2061,7 +2231,7 @@ pub(crate) mod tests {
         p.found_shown = 1;
         type_text(&mut p, "linkedin");
         p.key(Key::Down);
-        assert_eq!(hit_ids(&mut p), ["b"]);
+        assert_eq!(hit_ids(&mut p), ["a"]);
         for _ in 0.."linkedin".len() {
             p.key(Key::Backspace);
         }
@@ -2084,7 +2254,11 @@ pub(crate) mod tests {
     #[test]
     fn enter_on_a_hit_resumes_it_in_its_folder() {
         let row = Row::Hit {
-            index: 0,
+            hit: Hit {
+                index: 0,
+                sources: [true; 3],
+                best: Some(Source::Title),
+            },
             path: "/p".into(),
             id: "id".into(),
             more_below: false,
