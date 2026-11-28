@@ -12,13 +12,14 @@ pub fn quits(key: &KeyEvent) -> bool {
     key.modifiers.contains(KeyModifiers::CONTROL) && matches!(key.code, KeyCode::Char('c' | 'q'))
 }
 
-/// The key the folder list takes for a key press, if any: arrows, Enter, Backspace, Ctrl+n and
-/// Ctrl+o for the entries, and a character typed with no modifier but Shift.
+/// The key the folder list takes for a key press, if any: arrows, Enter, Backspace, Ctrl+n,
+/// Ctrl+o and Ctrl+r for the entries, and a character typed with no modifier but Shift.
 pub fn picker_key(key: &KeyEvent) -> Option<picker::Key> {
     let ctrl = key.modifiers == KeyModifiers::CONTROL;
     Some(match key.code {
         KeyCode::Char('n') if ctrl => picker::Key::Entry(picker::Root::New),
         KeyCode::Char('o') if ctrl => picker::Key::Entry(picker::Root::Open),
+        KeyCode::Char('r') if ctrl => picker::Key::Recent,
         KeyCode::Up => picker::Key::Up,
         KeyCode::Down => picker::Key::Down,
         KeyCode::Left => picker::Key::Left,
@@ -35,15 +36,18 @@ pub fn picker_key(key: &KeyEvent) -> Option<picker::Key> {
 /// Runs `new-window` for a row of the folder list: resume its session, or start one.
 ///
 /// A create row's folder, and any missing parent, is created first, as is the folder of a
-/// session found that was deleted; when that fails, the failure goes to the error log and
-/// nothing starts.
+/// session, found or under the recent entry, that was deleted since; when that fails, the
+/// failure goes to the error log and nothing starts.
 pub fn open(tmux: &dyn Runner, row: &picker::Row) {
     open_with(tmux, row, &paths::process_env);
 }
 
 /// [`open`], logging to the state directory `env` names.
 fn open_with(tmux: &dyn Runner, row: &picker::Row, env: paths::Lookup<'_>) {
-    if let picker::Row::Create { path, .. } | picker::Row::Hit { path, .. } = row {
+    if let picker::Row::Create { path, .. }
+    | picker::Row::Hit { path, .. }
+    | picker::Row::Recent { path, .. } = row
+    {
         if let Err(e) = std::fs::create_dir_all(path) {
             paths::log_error_with(env, &format_args!("cannot create {path}: {e}"));
             return;
@@ -94,6 +98,7 @@ mod tests {
         let ctrl = |c| KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL);
         assert_eq!(picker_key(&ctrl('n')), Some(Key::Entry(Root::New)));
         assert_eq!(picker_key(&ctrl('o')), Some(Key::Entry(Root::Open)));
+        assert_eq!(picker_key(&ctrl('r')), Some(Key::Recent));
         assert_eq!(picker_key(&key(KeyCode::Tab)), None);
         assert_eq!(picker_key(&key(KeyCode::Esc)), None);
     }
@@ -148,6 +153,29 @@ mod tests {
         let path = t.path().join("gone/Projeto");
         let tmux = FakeTmux::silent();
         open(&tmux, &hit_row(&path));
+        assert!(path.is_dir());
+        let want = [
+            "new-window",
+            "-c",
+            &path.to_string_lossy(),
+            "claude --resume id",
+        ];
+        assert_eq!(tmux.calls(), [want.map(str::to_owned).to_vec()]);
+    }
+
+    #[test]
+    fn a_recent_session_whose_folder_went_away_since_creates_it_and_resumes() {
+        let t = tempfile::tempdir().unwrap();
+        let path = t.path().join("gone/Projeto");
+        let row = Row::Recent {
+            index: 0,
+            path: path.to_string_lossy().into_owned(),
+            id: "id".into(),
+            end: true,
+            more_below: false,
+        };
+        let tmux = FakeTmux::silent();
+        open(&tmux, &row);
         assert!(path.is_dir());
         let want = [
             "new-window",

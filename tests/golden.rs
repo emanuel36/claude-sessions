@@ -47,6 +47,9 @@ struct ListFixture {
     /// The home folder the entries' trees start in, else the process's.
     #[serde(default)]
     home: Option<String>,
+    /// Whether the recent entry lists the latest sessions under it.
+    #[serde(default)]
+    recent: bool,
 }
 
 /// One session the search can find.
@@ -68,7 +71,6 @@ impl ListFixture {
         let mut p = Picker::new(Box::new(move |path| dirs.iter().any(|d| d == path)));
         p.folders = self.folders;
         p.query = self.query;
-        p.cursor = self.cursor;
         p.expanded = self.expanded.into_iter().collect();
         p.scroll = self.scroll;
         p.open = (self.open.iter())
@@ -78,6 +80,7 @@ impl ListFixture {
                 other => panic!("no entry {other}"),
             })
             .collect();
+        p.recent_open = self.recent;
         if let Some(home) = self.home {
             p.home = home;
         }
@@ -97,6 +100,8 @@ impl ListFixture {
             })
             .collect();
         p.set_sessions(sessions);
+        // After the sessions, which put the cursor on the first folder
+        p.cursor = self.cursor;
         p
     }
 }
@@ -228,7 +233,7 @@ fn screens_match_python() {
         assert_eq!(actual.len(), expected.len(), "{name}: line count");
         checked += 1;
     }
-    // Every fixture is compared: 7 sidebar, 6 landing and 5 panel
+    // Every fixture is compared: 7 sidebar, 7 landing and 6 panel
     assert_eq!(checked, fixtures.len(), "fixtures checked");
 }
 
