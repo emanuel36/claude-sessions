@@ -50,6 +50,9 @@ struct ListFixture {
     /// Whether the recent entry lists the latest sessions under it.
     #[serde(default)]
     recent: bool,
+    /// Whether Claude's replies are still being indexed; the fixtures hold none, read.
+    #[serde(default)]
+    indexing: bool,
 }
 
 /// One session the search can find.
@@ -81,6 +84,7 @@ impl ListFixture {
             })
             .collect();
         p.recent_open = self.recent;
+        p.indexing = self.indexing;
         if let Some(home) = self.home {
             p.home = home;
         }
@@ -96,6 +100,7 @@ impl ListFixture {
                     s.gone,
                     s.own_title,
                     &s.prompts,
+                    None,
                 )
             })
             .collect();
@@ -170,7 +175,7 @@ fn render(fixture: &Value) -> Option<Vec<Line<'static>>> {
 }
 
 /// A screen's runs as the expected files hold them: one line of runs per row, each run's keys
-/// in the order `text`, `fg`, `bg`, `bold`.
+/// in the order `text`, `fg`, `bg`, `bold`, then `crossed` on a struck-through run.
 fn golden_text(screen: &Value) -> String {
     let field = |v: &Value| serde_json::to_string(v).expect("json value");
     let rows: Vec<String> = screen
@@ -183,9 +188,10 @@ fn golden_text(screen: &Value) -> String {
                 .expect("line runs")
                 .iter()
                 .map(|run| {
-                    let keys = ["text", "fg", "bg", "bold"];
+                    let keys = ["text", "fg", "bg", "bold", "crossed"];
                     let parts: Vec<String> = keys
                         .iter()
+                        .filter(|k| run.get(**k).is_some())
                         .map(|k| format!("\"{k}\": {}", field(&run[*k])))
                         .collect();
                     format!("{{{}}}", parts.join(", "))
@@ -301,6 +307,18 @@ fn all_sixteen_named_colours_map_to_their_ansi_index() {
             "{color:?}"
         );
     }
+}
+
+#[test]
+fn a_struck_through_run_says_so() {
+    let crossed = Style::new().add_modifier(Modifier::CROSSED_OUT);
+    assert_eq!(
+        runs(&[Line::from(vec![Span::raw("a"), Span::styled("b", crossed)])]),
+        json!([[
+            {"text": "a", "fg": "default", "bg": "default", "bold": false},
+            {"text": "b", "fg": "default", "bg": "default", "bold": false, "crossed": true},
+        ]])
+    );
 }
 
 #[test]

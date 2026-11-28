@@ -147,9 +147,16 @@ pub fn screen(
     } else {
         "/ to search"
     };
-    left.extend(search_box(&picker.query, hint, searching, list_width));
+    left.extend(search_box(
+        &picker.query,
+        hint,
+        searching,
+        picker.cursor_lit,
+        list_width,
+    ));
     left.push(Line::default());
     let room = height.saturating_sub(TOP + 2).max(1);
+    picker.fit_found(room);
     let shown = picker.shown();
     left.extend(list_lines(picker, &shown, now, room, list_width));
     let rows = height.saturating_sub(2);
@@ -307,9 +314,9 @@ mod tests {
         assert_eq!(idle[3], format!("╰{border}╯"));
         assert_eq!(idle[4], "");
         // While searching, nothing typed yet: the panel's placeholder after the cursor
-        assert!(box_of(&mut p, true)[2].starts_with("│ ❯ ▌Search folders…"));
+        assert!(box_of(&mut p, true)[2].starts_with("│ ❯ _Search folders and sessions…"));
         p.query = "ap".into();
-        assert!(box_of(&mut p, true)[2].starts_with("│ ❯ ap▌ "));
+        assert!(box_of(&mut p, true)[2].starts_with("│ ❯ ap_ "));
         // A search ended keeps its text, with no cursor
         assert!(box_of(&mut p, false)[2].starts_with("│ ❯ ap "));
     }
@@ -471,7 +478,7 @@ mod tests {
         let mut p = picker();
         p.query = "zzz".into();
         let lines = texts(&screen(&mut p, true, 0, &stats(), now(), 60, 14));
-        assert!(lines[5].starts_with("│ ❯ zzz▌ "), "{}", lines[5]);
+        assert!(lines[5].starts_with("│ ❯ zzz_ "), "{}", lines[5]);
         assert_eq!(lines[8], "    nothing matches");
     }
 

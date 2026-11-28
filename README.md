@@ -17,7 +17,8 @@ sidebar that lists them all and a landing page to start or resume any of them.
 | Status and waiting time of every session | — | ✓ |
 | Most urgent session first, Alt+↑ / Alt+↓ | — | ✓ |
 | Resume a session from any folder | per folder | ✓ |
-| Search sessions by title or prompt, any folder *(new)* | — | ✓ |
+| Search sessions by title, your prompts or Claude's replies, any folder *(new)* | — | ✓ |
+| See where each search match came from: `All · Title · You · Claude` *(new)* | — | ✓ |
 | Start in a new or unlisted folder from the list *(new)* | — | ✓ |
 | Latest sessions of every folder in one list *(new)* | — | ✓ |
 | Spend today and this week, 5-hour and 7-day quota | partial | ✓ |
@@ -45,6 +46,7 @@ session, and the day's and week's statistics.
 | Alt+c | Close the current session, after a confirmation |
 | Ctrl+n / Ctrl+o / Ctrl+r | New-session panel and landing page: show or hide New folder / Open another folder / Recent sessions |
 | / | Landing page: search |
+| Tab / Shift+Tab | While searching: next / previous source tab (All, Title, You, Claude) |
 | n / o / r | Landing page: show or hide New folder / Open another folder / Recent sessions |
 | q | Landing page: end `cst` and every session in it |
 
@@ -79,6 +81,7 @@ curl -fsSL https://raw.githubusercontent.com/emanuel36/claude-sessions/main/inst
 ~/.local/state/cst/
 ├── history.json                 prompts read from Claude Code's history
 ├── titles.json                  session titles
+├── replies.json                 Claude's replies, for the search
 ├── spend.json                   tokens by model read from the week's transcripts
 ├── statusline.json              cost and quota last reported
 ├── journal/                     the day's activity, for the statistics

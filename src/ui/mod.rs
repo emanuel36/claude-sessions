@@ -1,6 +1,7 @@
 //! Building blocks of the screens: styled lines, the words, numbers and bars they share, and
 //! the event loop they run on.
 
+pub mod fold;
 pub mod folders;
 pub mod landing;
 pub mod landing_app;

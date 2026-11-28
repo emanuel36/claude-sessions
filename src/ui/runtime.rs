@@ -313,6 +313,19 @@ const LABEL_PERIOD: f64 = 60.0;
 /// The shortest gap between two redraws, in seconds: about 10 redraws a second at most.
 const REDRAW_GAP: f64 = 0.1;
 
+/// How long the search cursor stays lit, then dark, in seconds: a terminal's usual 530 ms.
+const BLINK_PERIOD: f64 = 0.53;
+
+/// How many lit or dark spells the cursor blinks for after a key, about 10 s; then it stays
+/// lit, as many terminals do, and the pane sleeps again.
+const BLINK_SPELLS: f64 = 20.0;
+
+/// The spell of a cursor blinking since `since` at `now`: lit when even. A little slack
+/// absorbs the rounding of a wake that lands right on a boundary.
+fn blink_spell(since: f64, now: f64) -> f64 {
+    ((now - since) / BLINK_PERIOD + 1e-6).floor()
+}
+
 /// What decides when a pane must wake up with no event.
 #[derive(Debug, Default)]
 pub struct Schedule {
@@ -327,6 +340,9 @@ pub struct Schedule {
     pub ages: Vec<f64>,
     /// One-shot deadlines (Unix), such as the end of a session's quiet grace.
     pub quiet: Vec<f64>,
+    /// When the search cursor last restarted its blink (Unix): a key, or the search taking
+    /// keys; `None` while there is no cursor.
+    pub blink: Option<f64>,
     /// When the pane last drew (Unix).
     pub last_draw: f64,
     /// Whether something changed since the last draw.
@@ -334,12 +350,21 @@ pub struct Schedule {
 }
 
 impl Schedule {
+    /// Whether the search cursor is lit at `now`: always, but for the dark spells of its blink.
+    pub fn cursor_lit(&self, now: f64) -> bool {
+        self.blink.is_none_or(|since| {
+            let spell = blink_spell(since, now);
+            !(0.0..BLINK_SPELLS).contains(&spell) || spell % 2.0 == 0.0
+        })
+    }
+
     /// The next time (Unix) the pane must wake up, or `None` to sleep until an event.
     ///
     /// A hidden pane never wakes. A visible one wakes at the earliest of: the next 1/8 s
     /// boundary while animating; the next whole minute after each label's start; the next
-    /// time each age's text can change; each quiet deadline still ahead; and 100 ms after the
-    /// last draw when dirty (which may already be past, meaning at once).
+    /// time each age's text can change; each quiet deadline still ahead; the next time the
+    /// search cursor turns on or off while it blinks; and 100 ms after the last draw when dirty
+    /// (which may already be past, meaning at once).
     pub fn next_wake(&self, now: f64) -> Option<f64> {
         if !self.visible {
             return None;
@@ -357,8 +382,13 @@ impl Schedule {
             .map(|&since| next_boundary(since, age_period(now - since), now));
         let quiet = self.quiet.iter().copied().filter(|&at| at > now);
         let redraw = self.dirty.then_some(self.last_draw + REDRAW_GAP);
+        let blink = self.blink.and_then(|since| {
+            let next = blink_spell(since, now).max(-1.0) + 1.0;
+            (next <= BLINK_SPELLS).then_some(since + next * BLINK_PERIOD)
+        });
         frame
             .into_iter()
+            .chain(blink)
             .chain(labels)
             .chain(ages)
             .chain(quiet)
@@ -503,10 +533,35 @@ mod tests {
             labels: vec![10.0],
             ages: vec![10.0],
             quiet: vec![1003.0],
+            blink: Some(999.9),
             last_draw: 999.0,
             dirty: true,
         };
         assert_eq!(schedule.next_wake(1000.0), None);
+    }
+
+    #[test]
+    fn a_blinking_cursor_wakes_at_each_turn_then_stays_lit() {
+        let since = 1_700_000_000.123;
+        let schedule = Schedule {
+            blink: Some(since),
+            ..visible()
+        };
+        let wake = |at: f64| schedule.next_wake(since + at).map(|w| w - since);
+        assert!((wake(0.1).unwrap() - 0.53).abs() < 1e-6);
+        assert!(schedule.cursor_lit(since + 0.1));
+        // Woken right on a turn, the cursor has turned and the next turn is ahead
+        let turn = since + 0.53;
+        assert!(!schedule.cursor_lit(turn));
+        assert!((wake(0.53).unwrap() - 1.06).abs() < 1e-6);
+        assert!(schedule.cursor_lit(since + 1.1));
+        // After its spells, lit for good and no more wakes
+        assert!((wake(10.4).unwrap() - 10.6).abs() < 1e-6);
+        assert!(schedule.cursor_lit(since + 10.6) && schedule.cursor_lit(since + 60.0));
+        assert_eq!(wake(10.7), None);
+        // A restart later than now, from another clock reading, is lit
+        assert!(schedule.cursor_lit(since - 0.2));
+        assert!(Schedule::default().cursor_lit(since));
     }
 
     #[test]

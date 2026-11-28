@@ -16,7 +16,7 @@ use crate::claude::statusline::load_limits;
 use crate::core::paths;
 use crate::core::state::{unix_now, Record};
 use crate::term::tmux::{self, Runner};
-use crate::ui::folders::Scan;
+use crate::ui::folders::{ReplyIndex, Scan};
 use crate::ui::picker;
 use crate::ui::runtime::{signal, Msg, Runtime, Schedule, Screen, Signal, Wake};
 use crate::ui::search::Searchable;
@@ -273,16 +273,18 @@ pub fn resets(stats: &Stats) -> impl Iterator<Item = f64> + '_ {
     stats.limits.values().map(|q| q.resets_at)
 }
 
-/// The folders of `history` that still exist, last used first, and the sessions to search;
-/// those in `live` are open now and not offered to resume. `costs` is each session's spend.
+/// The folders of `history` that still exist, last used first, and the sessions to search
+/// with Claude's replies as `replies` holds them; those in `live` are open now and not offered
+/// to resume. `costs` is each session's spend.
 pub fn folders(
     history: &HistoryReader,
     scan: &mut Scan,
+    replies: &ReplyIndex,
     costs: &HashMap<String, f64>,
     live: &HashSet<String>,
 ) -> (Vec<picker::Folder>, Vec<Searchable>) {
     let folders = scan.load(history.sessions(), history.generation(), costs, live);
-    (folders, scan.searchable(live))
+    (folders, scan.searchable(live, replies))
 }
 
 /// The tmux window a pane is in.

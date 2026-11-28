@@ -14,9 +14,10 @@ use ratatui::widgets::Paragraph;
 use crate::claude::hook;
 use crate::claude::spend::ModelSpend;
 use crate::claude::transcript::Titles;
+use crate::core::paths;
 use crate::core::state::{unix_now, Record};
 use crate::term::tmux::{Cli, Runner};
-use crate::ui::folders::Scan;
+use crate::ui::folders::{ReplyIndex, Scan};
 use crate::ui::landing;
 use crate::ui::pane::{self, own_window, resets, App, Shell, Step, WINDOW_PAUSE};
 use crate::ui::picker::keys::{open, picker_key};
@@ -24,9 +25,6 @@ use crate::ui::picker::{self, Picker, Root, Row};
 use crate::ui::runtime::{signal, Msg, Runtime, Schedule, Screen, Signal};
 use crate::ui::stats::Stats;
 use crate::ui::usage::Reader;
-
-/// The sessions found that the page shows at once.
-const FOUND_SHOWN: usize = 10;
 
 /// Runs the landing page in the tmux pane this process runs in, until its terminal goes away.
 ///
@@ -42,6 +40,7 @@ pub fn main_landing() -> anyhow::Result<()> {
     let mut runtime = Runtime::start().context("cannot start the event loop")?;
     let mut screen = Screen::enter().context("cannot set the terminal up")?;
     let mut app = Landing::new(Box::new(tmux), Picker::default());
+    app.index = ReplyIndex::new(paths::state_dir());
     // Only this page shows the spend by model, which reads the transcripts
     app.shell.usage = Reader::new().split_models(ModelSpend::new());
     if current {
@@ -80,7 +79,8 @@ fn ages(picker: &mut Picker) -> Vec<f64> {
         .flat_map(|f| std::iter::once(f.last).chain(f.sessions.iter().map(|s| s.last)));
     let mut out: Vec<f64> = folders.collect();
     let hits = picker.shown().into_iter().filter_map(|r| match r {
-        Row::Hit { index, .. } | Row::Recent { index, .. } => picker.sessions().get(index),
+        Row::Hit { hit, .. } => picker.sessions().get(hit.index),
+        Row::Recent { index, .. } => picker.sessions().get(index),
         _ => None,
     });
     out.extend(hits.map(|s| s.last));
@@ -101,6 +101,10 @@ struct Landing {
     /// The sessions running now, not offered to resume.
     live: HashSet<String>,
     scan: Scan,
+    /// Claude's replies, for the search; reads and builds nothing until given a folder.
+    index: ReplyIndex,
+    /// The history generation the replies' index was last refreshed for.
+    refreshed: Option<u64>,
     /// Reads the session records at a time; the tests give their own.
     records: Box<dyn Fn(f64) -> Vec<Record>>,
 }
@@ -108,8 +112,7 @@ struct Landing {
 impl Landing {
     /// A page that runs tmux commands with `tmux`, its folders listed in `picker`; history and
     /// titles are kept on disk for the next process.
-    fn new(tmux: Box<dyn Runner>, mut picker: Picker) -> Self {
-        picker.found_shown = FOUND_SHOWN;
+    fn new(tmux: Box<dyn Runner>, picker: Picker) -> Self {
         Landing {
             tmux,
             shell: Shell::new("landing", true),
@@ -118,6 +121,8 @@ impl Landing {
             opened: 0,
             live: HashSet::new(),
             scan: Scan::new(Titles::new(true)),
+            index: ReplyIndex::default(),
+            refreshed: None,
             records: Box::new(hook::live_sessions),
         }
     }
@@ -132,7 +137,12 @@ impl Landing {
                     Step::Draw
                 }
                 Some(_) => Step::Wait,
-                None if self.key(&key) => Step::Draw,
+                None if self.key(&key) => {
+                    // Typing keeps the cursor lit, as a terminal does; it blinks only while
+                    // searching
+                    self.shell.schedule.blink = self.searching.then_some(now);
+                    Step::Draw
+                }
                 None => Step::Wait,
             },
             Msg::Mouse(_) => Step::Wait,
@@ -141,6 +151,9 @@ impl Landing {
                 Step::Wait
             }
             Msg::Changed(path) => {
+                if self.index.changed(&path) {
+                    self.shell.schedule.dirty = true;
+                }
                 // No transcript is watched: the page shows no session's status
                 self.shell.changed(&path, &[], now);
                 Step::Wait
@@ -268,8 +281,15 @@ impl Landing {
             (self.opened, self.live) = open_sessions(&records);
         }
         let totals_due = self.shell.read_stats(&stale, now, true);
-        if stale.records || totals_due {
+        let replies = self.index.read();
+        if stale.records || totals_due || replies {
             self.load_folders();
+        }
+        // Each new history may come with new replies; a refresh still running is not doubled,
+        // and the next reload tries again
+        let generation = self.shell.history.generation();
+        if self.refreshed != Some(generation) && self.index.refresh(self.scan.transcripts()) {
+            self.refreshed = Some(generation);
         }
         // The page lives for hours, and a session started or ended may have made folders;
         // the statistics' minute ticks keep the folders read. A search keeps its walk until it
@@ -291,11 +311,13 @@ impl Landing {
         let (folders, sessions) = pane::folders(
             &self.shell.history,
             &mut self.scan,
+            &self.index,
             costs.unwrap_or(&Default::default()),
             &self.live,
         );
         self.picker.folders = folders;
         self.picker.set_sessions(sessions);
+        self.picker.indexing = self.index.indexing();
         if let Some(before) = before {
             let at = self
                 .picker
@@ -308,6 +330,7 @@ impl Landing {
 
     /// Draws the page; a failed draw keeps the last screen.
     fn draw(&mut self, now: f64, screen: &mut Screen) {
+        self.picker.cursor_lit = self.shell.schedule.cursor_lit(now);
         let drawn = screen.draw(|frame| {
             let area = frame.area();
             let lines = landing::screen(
@@ -339,6 +362,16 @@ impl App for Landing {
         if !self.shell.prepare(now, runtime) {
             return;
         }
+        // Watched while on screen, as the roots are; what changed unwatched is checked again
+        if let Some(dir) = self.index.dir() {
+            if self
+                .shell
+                .watches
+                .watch(runtime, dir, &mut self.shell.load_error)
+            {
+                self.index.missed();
+            }
+        }
         self.reload(now);
         self.shell.schedule.labels = labels(&self.shell.stats);
         self.shell.schedule.ages = ages(&mut self.picker);
@@ -354,11 +387,13 @@ mod tests {
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
     use crate::claude::history::HistoryReader;
+    use crate::claude::replies::{Replies, REPLIES};
     use crate::claude::statusline::Quota;
-    use crate::claude::transcript::Titles;
+    use crate::claude::transcript::{transcript_path_in, Titles};
     use crate::core::state::Record;
     use crate::term::tmux::fake::FakeTmux;
-    use crate::ui::folders::Scan;
+    use crate::ui::folders::{ReplyIndex, Scan};
+    use crate::ui::landing;
     use crate::ui::landing_app::{ages, labels, open_sessions, Landing};
     use crate::ui::pane::{App, LogOnce, Step};
     use crate::ui::picker::tests::hit_id;
@@ -492,7 +527,7 @@ mod tests {
             .map(|i| {
                 let (id, title) = (format!("h{i}"), format!("LinkedIn {i}"));
                 let last = NOW - f64::from(i) * 60.0;
-                Searchable::new(id, title, path.into(), last, false, true, &[])
+                Searchable::new(id, title, path.into(), last, false, true, &[], None)
             })
             .collect()
     }
@@ -571,19 +606,47 @@ mod tests {
         assert!(!page.picker.recent_open && page.searching);
     }
 
-    #[test]
-    fn the_landing_shows_ten_hits() {
-        let (mut page, _, mut runtime) = page();
-        page.picker.set_sessions(linkedin_sessions(12, "/w/cv"));
-        search(&mut page, &mut runtime, "linkedin");
-        let shown = page.picker.shown();
-        assert_eq!(
-            shown
-                .iter()
-                .filter(|r| matches!(r, Row::Hit { .. }))
-                .count(),
-            10
+    /// Draws the page `height` lines high, as the terminal would.
+    fn draw(page: &mut Landing, height: u16) {
+        let stats = Stats::default();
+        landing::screen(
+            &mut page.picker,
+            page.searching,
+            0,
+            &stats,
+            NOW,
+            100,
+            height,
         );
+    }
+
+    #[test]
+    fn the_landing_fills_its_room_with_hits() {
+        let (mut page, _, mut runtime) = page();
+        page.picker.set_sessions(linkedin_sessions(30, "/w/cv"));
+        search(&mut page, &mut runtime, "linkedin");
+        // 20 lines of list: the tab row, one line a session, then a blank line and the detail
+        // box of three lines of text
+        draw(&mut page, 30);
+        let shown = page.picker.shown();
+        let hits = shown.iter().filter(|r| matches!(r, Row::Hit { .. }));
+        assert_eq!(hits.count(), 13);
+    }
+
+    #[test]
+    fn tab_while_searching_moves_through_the_tabs() {
+        let (mut page, _, mut runtime) = page();
+        page.picker.indexing = false;
+        page.picker.set_sessions(linkedin_sessions(2, "/w/cv"));
+        search(&mut page, &mut runtime, "linkedin");
+        let all = page.picker.found().len();
+        press(&mut page, &mut runtime, &[KeyCode::Tab]);
+        assert!(page.searching);
+        assert!(page.picker.tab().is_some());
+        let back = KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT);
+        page.handle(Msg::Key(back), NOW, &mut runtime);
+        assert_eq!(page.picker.tab(), None);
+        assert_eq!(page.picker.found().len(), all);
     }
 
     #[test]
@@ -609,7 +672,7 @@ mod tests {
         page.records = Box::new(|_| Vec::new());
         page.shell.stale.history = true;
         page.reload(NOW);
-        let hits = crate::ui::search::hits(page.picker.sessions(), "linkedin");
+        let hits = crate::ui::search::hits(page.picker.sessions(), "linkedin").hits;
         assert_eq!(hits.len(), 1);
         assert_eq!(page.picker.sessions()[hits[0].index].id, "s9");
     }
@@ -896,13 +959,9 @@ mod tests {
         assert_eq!(page.picker.query, "web");
         assert!(!page.searching);
         assert_eq!(calls.calls(), Vec::<Vec<String>>::new());
+        // The text keeps searching the sessions: the folder `web` is not listed
         let shown = page.picker.shown();
-        let history: Vec<_> = shown
-            .iter()
-            .filter(|r| r.root().is_none())
-            .map(Row::path)
-            .collect();
-        assert_eq!(history, ["/w/web"]);
+        assert!(!shown.iter().any(|r| matches!(r, Row::Folder { .. })));
     }
 
     #[test]
@@ -1025,7 +1084,7 @@ mod tests {
     #[test]
     fn ages_add_the_sessions_found_on_show_only() {
         let (mut page, _, mut runtime) = page();
-        let mut sessions = linkedin_sessions(12, "/w/cv");
+        let mut sessions = linkedin_sessions(20, "/w/cv");
         sessions.push(Searchable::new(
             "o".into(),
             "Other".into(),
@@ -1034,13 +1093,57 @@ mod tests {
             false,
             true,
             &[],
+            None,
         ));
         page.picker.set_sessions(sessions);
         assert_eq!(ages(&mut page.picker).len(), 3);
         search(&mut page, &mut runtime, "linkedin");
+        // 22 lines of list: the tab row, 15 sessions of one line, then a blank line and the
+        // detail box
+        draw(&mut page, 32);
         let got = ages(&mut page.picker);
-        // The folders, then the first 10 of the 12 found; the session not found is not there
-        assert_eq!(got.len(), 3 + 10);
+        // The folders, then the first 15 of the 20 found; the session not found is not there
+        assert_eq!(got.len(), 3 + 15);
         assert!(!got.contains(&(NOW - 5.0)), "{got:?}");
+    }
+
+    #[test]
+    fn a_written_index_fills_the_replies() {
+        let (t, _, mut page, _, mut runtime) = home_page();
+        let (config, state) = (t.path().join("config"), t.path().join("state"));
+        std::fs::create_dir_all(&config).unwrap();
+        std::fs::create_dir_all(&state).unwrap();
+        let project = t.path().join("projects");
+        let line = serde_json::json!({
+            "sessionId": "s9", "project": project, "timestamp": 1000, "display": "first"
+        });
+        std::fs::write(config.join("history.jsonl"), format!("{line}\n")).unwrap();
+        page.scan = Scan::in_dir(Titles::new(false), config.clone());
+        page.shell.history = HistoryReader::with_dirs(false, config.clone(), state.clone());
+        page.shell.usage = Reader::in_dir(t.path().join("journal"));
+        page.records = Box::new(|_| Vec::new());
+        page.index = ReplyIndex::new(state.clone());
+        page.shell.stale.history = true;
+        page.reload(NOW);
+        // The build found no transcript: no index yet
+        page.index.wait();
+        assert!(page.picker.indexing);
+        let found = |page: &Landing| crate::ui::search::hits(page.picker.sessions(), "zebracorn");
+        assert!(found(&page).hits.is_empty());
+        let cwd = project.to_string_lossy();
+        let transcript = transcript_path_in(&config, "s9", &cwd);
+        std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
+        let reply = serde_json::json!({"type": "assistant", "message": {"content": [
+            {"type": "text", "text": "a zebracorn"}]}});
+        std::fs::write(&transcript, format!("{reply}\n")).unwrap();
+        let mut replies = Replies::default();
+        replies.refresh(&[("s9".to_owned(), transcript)]);
+        replies.save(&state).unwrap();
+        page.handle(Msg::Changed(state.join(REPLIES)), NOW, &mut runtime);
+        page.reload(NOW);
+        assert!(!page.picker.indexing);
+        let hits = found(&page).hits;
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].sources, [false, false, true]);
     }
 }
