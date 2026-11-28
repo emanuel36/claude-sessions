@@ -12,8 +12,9 @@ use cst::core::state::{Mux, Record, Status};
 use cst::core::store::process_start;
 use support::TmuxApp;
 
-/// How long the sidebar gets to start and draw its first frame.
-const START: Duration = Duration::from_secs(5);
+/// How long the sidebar gets to start and draw its first frame; a machine that
+/// scans each new binary, with other tests starting theirs, can take seconds.
+const START: Duration = Duration::from_secs(15);
 
 fn now() -> f64 {
     SystemTime::now()

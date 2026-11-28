@@ -1,0 +1,21 @@
+# Each test runs in its own process, all binaries at once (`cargo nextest run`).
+
+[profile.default]
+# A test stuck on a tmux server is reported after 30 s and killed after two minutes
+slow-timeout = { period = "30s", terminate-after = 4 }
+
+# Tests that drive a real tmux server wait a few seconds at most for its panes; too many at once
+# starve each other on a small machine, so only a few run together
+[test-groups]
+tmux = { max-threads = 4 }
+
+[[profile.default.overrides]]
+filter = """
+binary(tmux) | binary(tmux_conf) | binary(sidebar_app) | binary(landing_app)
+| binary(panel_app) | binary(launcher) | binary(team) | binary(cli)
+"""
+test-group = "tmux"
+
+[profile.ci]
+# Report every failure, not only the first
+fail-fast = false
