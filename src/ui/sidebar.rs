@@ -9,10 +9,10 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::Line;
 use serde::Deserialize;
 
-use crate::core::state::{self, Record, Status, TIMED};
+use crate::core::state::{self, Record, Status, NEEDS_YOU, TIMED};
 use crate::term::tmux::{self, Pane};
-use crate::ui::line::{cells, finish, push, rjust, start, truncate, width_of, BULLET, ELBOW_CELLS};
-use crate::ui::stats::{stats_lines, Stats};
+use crate::ui::line::{cells, finish, ljust, push, rjust, start, width_of, BULLET, ELBOW_CELLS};
+use crate::ui::stats::{narrow_lines, Shown, Stats};
 use crate::ui::words::{
     self, elbow, right, Bullet, CLAUDE, CURRENT, ERROR, INACTIVE, INK, MAGENTA, MASCOT,
     MASCOT_ROWS, PERMISSION, STRONG, SUCCESS, WARNING,
@@ -28,14 +28,38 @@ const DETAIL_ROOM: usize = CONTENT - ELBOW_CELLS;
 /// A blank line, the mascot (3) and a blank line: the mascot level with Claude Code's own.
 const HEAD: i64 = 5;
 /// Lines of a session entry whose name fits one line, not counting the blank line between
-/// entries; a longer name adds one (see [`Laid::height`]).
+/// entries; a longer name adds one, and an entry with nothing known for its `⎿` line has none
+/// (see [`Laid::height`]).
 const ENTRY: usize = 2;
 /// The cells kept for the waiting time beside a name: `59m` or `12h`.
 const LABEL_CELLS: usize = 3;
-/// The cells the cost takes on a `⎿` line, right-aligned: `$123.45`.
-const COST_CELLS: usize = 7;
-/// The cells Claude's time takes on a `⎿` line, right-aligned: ` 12h05`.
-const TIME_CELLS: usize = 6;
+/// The cells the model's name takes on a `⎿` line: `Sonnet`.
+const MODEL_CELLS: usize = 6;
+/// The cells Claude's time takes on a `⎿` line: `2h05`; a longer one pushes the cost right.
+const TIME_CELLS: usize = 4;
+/// The cells the cost takes on a `⎿` line, against the right edge: `$12.34`.
+const COST_CELLS: usize = 6;
+/// What the sidebar says, under the mascot, when it lists no session.
+const NO_SESSIONS: &str = "No sessions";
+/// The statistics the sidebar shows, from all of them to none: Today goes first when the
+/// sessions need room, then the last 7 days, then the quota.
+const SHOWN: [Shown; 4] = [
+    Shown::ALL,
+    Shown {
+        today: false,
+        ..Shown::ALL
+    },
+    Shown {
+        today: false,
+        week: false,
+        ..Shown::ALL
+    },
+    Shown {
+        usage: false,
+        today: false,
+        week: false,
+    },
+];
 /// Claude Code's spinner, played forwards and back, one frame per redraw.
 const SPINNER: [char; 10] = ['·', '✢', '✳', '✶', '✻', '✽', '✻', '✶', '✳', '✢'];
 
@@ -220,12 +244,40 @@ fn or_dash(text: &str) -> &str {
     }
 }
 
+/// Whether anything shows on an entry's `⎿` line: its cost, Claude's time or the model.
+fn has_detail(entry: &Entry) -> bool {
+    let model = entry.model.as_deref().is_some_and(|m| !m.trim().is_empty());
+    entry.cost.is_some() || entry.duration.is_some() || model
+}
+
+/// An entry's `⎿` line: the model's name, Claude's time and the cost in columns parted by
+/// dots, as wide as their usual values so the dots line up from entry to entry; `–` for an
+/// unknown one.
+fn detail_line(entry: &Entry, base: Style) -> Line<'static> {
+    let model = (entry.model.as_deref())
+        .map(words::model_name)
+        .unwrap_or_default();
+    let time = entry.duration.map(words::span).unwrap_or_default();
+    let figures = format!(
+        "{} · {}",
+        rjust(or_dash(&time), TIME_CELLS),
+        rjust(or_dash(&words::money(entry.cost)), COST_CELLS)
+    );
+    // A time or cost wider than its column takes the room from the model's name
+    let cells = MODEL_CELLS.min(DETAIL_ROOM.saturating_sub(width_of(&figures) + 3));
+    let model = ljust(or_dash(&words::fit(&model, cells)), cells);
+    let mut line = elbow(true, base);
+    push(&mut line, format!("{model} · {figures}"), INACTIVE);
+    line
+}
+
 /// The lines of a session entry, [`WIDTH`] cells each: two, or three for a long name.
 ///
 /// The first has the status's mark (the spinner while Claude works), the name and the waiting
-/// time; a name too long for it goes on under it, cut there with `…`. The `⎿` line has the
-/// cost, Claude's time and the model's family in columns, so they line up across entries.
-/// The current session's lines have a lighter background.
+/// time; a name too long for it goes on under it, cut there with `…`. The `⎿` line (see
+/// [`detail_line`]) has the model's family, Claude's time and the cost, in columns that line
+/// up across entries; an entry with none of them known has no `⎿` line. The current
+/// session's lines have a lighter background.
 fn entry_lines(laid: &Laid, current: bool, now: f64) -> Vec<Line<'static>> {
     let Laid { entry, head, rest } = laid;
     let base = if current { CURRENT } else { Style::new() };
@@ -256,23 +308,9 @@ fn entry_lines(laid: &Laid, current: bool, now: f64) -> Vec<Line<'static>> {
         lines.push(more);
     }
 
-    let cost = rjust(or_dash(&words::money(entry.cost)), COST_CELLS);
-    let time = rjust(or_dash(&words::span(entry.duration)), TIME_CELLS);
-    // A cost or time wider than its column leaves the model less room
-    let room = DETAIL_ROOM.saturating_sub(width_of(&cost) + width_of(&time) + 2);
-    // Only the family ("Opus" of "Opus 5.5"), and only whole: a cut name says nothing
-    let model = entry
-        .model
-        .as_deref()
-        .and_then(|m| m.split_whitespace().next())
-        .filter(|m| width_of(m) <= room)
-        .unwrap_or_default();
-    let mut detail = elbow(true, base);
-    push(&mut detail, cost, INACTIVE);
-    push(&mut detail, time, INACTIVE);
-    push(&mut detail, format!("  {}", or_dash(model)), INACTIVE);
-    truncate(&mut detail, 1 + CONTENT);
-    lines.push(detail);
+    if has_detail(entry) {
+        lines.push(detail_line(entry, base));
+    }
     lines.into_iter().map(|l| finish(l, CONTENT)).collect()
 }
 
@@ -300,21 +338,11 @@ fn runs_lines(runs: &[Run], now: f64, room: i64) -> Vec<Line<'static>> {
         .line(),
     ];
     for (i, run) in shown.iter().enumerate() {
-        let label = words::waiting_label(now - run.started);
+        let label = words::span(now - run.started);
         let mut line = elbow(i == 0, Style::new());
-        let taken = if label.is_empty() {
-            0
-        } else {
-            width_of(&label) + 1
-        };
-        push(
-            &mut line,
-            words::fit(&run.name, DETAIL_ROOM.saturating_sub(taken)),
-            INACTIVE,
-        );
-        if !label.is_empty() {
-            right(&mut line, &label, MAGENTA, CONTENT);
-        }
+        let room = DETAIL_ROOM.saturating_sub(width_of(&label) + 1);
+        push(&mut line, words::fit(&run.name, room), INACTIVE);
+        right(&mut line, &label, MAGENTA, CONTENT);
         lines.push(line);
     }
     lines.into_iter().map(|l| finish(l, CONTENT)).collect()
@@ -334,9 +362,10 @@ impl<'a> Laid<'a> {
         Self { entry, head, rest }
     }
 
-    /// The entry's lines: two, or three when its name goes on to a second line.
+    /// The entry's lines: two, one more when its name goes on to a second line, one fewer
+    /// when it has no `⎿` line.
     fn height(&self) -> usize {
-        ENTRY + usize::from(!self.rest.is_empty())
+        ENTRY + usize::from(!self.rest.is_empty()) - usize::from(!has_detail(self.entry))
     }
 }
 
@@ -362,16 +391,42 @@ fn fitting(laid: &[Laid], room: i64) -> usize {
     shown
 }
 
-/// The statistics that fit under the sessions: Today goes when the sessions need its room.
-fn bottom_lines(laid: &[Laid], stats: &Stats, now: f64, height: i64) -> Vec<Line<'static>> {
-    let full = stats_lines(stats, now, CONTENT, true);
-    // Without a Today block there is nothing to leave out
-    if stats.day.is_none()
-        || fitting(laid, height - HEAD - full.len() as i64) == fitting(laid, height)
-    {
-        return full;
+/// How many entries the sidebar must show when it can: the ones that need you, which it lists
+/// first, and at least one.
+fn must_show(laid: &[Laid]) -> usize {
+    let needing = laid
+        .iter()
+        .take_while(|l| NEEDS_YOU.contains(&l.entry.status))
+        .count();
+    needing.max(1).min(laid.len())
+}
+
+/// The rows over the sessions, the mascot's, and the statistics under them, for a
+/// `height`-line column.
+///
+/// Today goes when the sessions need its room. When the entries the sidebar must show (see
+/// [`must_show`]) still do not fit, the statistics go by whole blocks, the last 7 days and then
+/// the quota, and last of all the mascot.
+fn frame(laid: &[Laid], stats: &Stats, now: f64, height: i64) -> (i64, Vec<Line<'static>>) {
+    let fits = |bottom: &[Line]| fitting(laid, height - HEAD - bottom.len() as i64);
+    let mut options = SHOWN
+        .iter()
+        .map(|&shown| narrow_lines(stats, now, CONTENT, shown));
+    let full = options.next().unwrap_or_default();
+    let mut bottom = options.next().unwrap_or_default();
+    // Without a Today block, or when it costs no entry, Today stays
+    if stats.day.is_none() || fits(&full) == fits(&bottom) {
+        bottom = full;
     }
-    stats_lines(stats, now, CONTENT, false)
+    let must = must_show(laid);
+    for fewer in options {
+        if fits(&bottom) >= must {
+            break;
+        }
+        bottom = fewer;
+    }
+    let head = if fits(&bottom) >= must { HEAD } else { 0 };
+    (head, bottom)
 }
 
 /// The entry drawn on row `y` of a `height`-line column, or `None`.
@@ -380,9 +435,9 @@ fn bottom_lines(laid: &[Laid], stats: &Stats, now: f64, height: i64) -> Vec<Line
 pub fn entry_at<'a>(entries: &'a [Entry], y: u16, height: u16, stats: &Stats) -> Option<&'a Entry> {
     let height = i64::from(height);
     let laid = lay(entries);
-    let bottom = bottom_lines(&laid, stats, 0.0, height).len() as i64;
-    let shown = fitting(&laid, height - HEAD - bottom);
-    let mut row = usize::try_from(i64::from(y) - HEAD).ok()?;
+    let (head, bottom) = frame(&laid, stats, 0.0, height);
+    let shown = fitting(&laid, height - head - bottom.len() as i64);
+    let mut row = usize::try_from(i64::from(y) - head).ok()?;
     for entry in &laid[..shown] {
         if row < entry.height() {
             return Some(entry.entry);
@@ -395,8 +450,9 @@ pub fn entry_at<'a>(entries: &'a [Entry], y: u16, height: u16, stats: &Stats) ->
 
 /// The whole column: exactly `height` lines of [`WIDTH`] cells.
 ///
-/// Sessions come first, most urgent first, then background runs; the statistics sit at the
-/// bottom. A terminal shorter than the statistics keeps the bottom of them.
+/// Sessions come first, most urgent first, or `No sessions` without any, then background runs;
+/// the statistics sit at the bottom. A short terminal leaves out statistics by whole blocks,
+/// then the mascot, to show the sessions that need you (see [`frame`]).
 pub fn column(
     entries: &[Entry],
     current: &str,
@@ -406,20 +462,28 @@ pub fn column(
     runs: &[Run],
 ) -> Vec<Line<'static>> {
     let blank = || finish(start(Style::new()), CONTENT);
-    let pad = " ".repeat((CONTENT - width_of(MASCOT_ROWS[0])) / 2);
-    let mut lines = vec![blank()];
-    for row in MASCOT_ROWS {
-        let mut line = start(Style::new());
-        push(&mut line, format!("{pad}{row}"), MASCOT);
-        lines.push(finish(line, CONTENT));
-    }
-    lines.push(blank());
-
     let height = i64::from(height);
     let laid = lay(entries);
-    let bottom = bottom_lines(&laid, stats, now, height);
-    let room = height - HEAD - bottom.len() as i64;
+    let (head, bottom) = frame(&laid, stats, now, height);
+    let mut lines = Vec::new();
+    if head > 0 {
+        let pad = " ".repeat((CONTENT - width_of(MASCOT_ROWS[0])) / 2);
+        lines.push(blank());
+        for row in MASCOT_ROWS {
+            let mut line = start(Style::new());
+            push(&mut line, format!("{pad}{row}"), MASCOT);
+            lines.push(finish(line, CONTENT));
+        }
+        lines.push(blank());
+    }
+
+    let room = height - head - bottom.len() as i64;
     let mut body = Vec::new();
+    if laid.is_empty() && room > 0 {
+        let mut line = start(Style::new());
+        push(&mut line, format!("  {NO_SESSIONS}"), INACTIVE);
+        body.push(finish(line, CONTENT));
+    }
     for (i, entry) in laid[..fitting(&laid, room)].iter().enumerate() {
         if i > 0 {
             body.push(blank());
@@ -494,9 +558,17 @@ mod tests {
         ]
     }
 
-    /// A `⎿` line: the cost and Claude's time right-aligned, then the model.
+    /// A `⎿` line: the model, then Claude's time and the cost right-aligned against the edge.
     fn detail(cost: &str, time: &str, model: &str) -> String {
-        format!("{ELBOW}{cost:>7}{time:>6}  {model}")
+        let dash = |s: &str| {
+            if s.is_empty() {
+                "–".to_owned()
+            } else {
+                s.to_owned()
+            }
+        };
+        let (model, time, cost) = (dash(model), dash(time), dash(cost));
+        format!("{ELBOW}{model:<6} · {time:>4} · {cost:>6}")
     }
 
     fn entry(status: Status, waited: f64) -> Entry {
@@ -524,19 +596,19 @@ mod tests {
                 &format!("{pad}  ▘▘ ▝▝"),
                 "",
                 "! web                    3m",
-                &detail("$3.10", "40m", "–"),
+                &detail("$3.10", "40m", ""),
                 "",
                 &format!("{spin} vehicle.k265"),
-                &detail("$0.90", "1h12", "–"),
+                &detail("$0.90", "1h12", ""),
                 "",
                 "◐ api                    6m",
-                &detail("$5.42", "2h05", "–"),
+                &detail("$5.42", "2h05", ""),
                 "",
                 "✓ docs",
-                &detail("$0.12", "15m", "–"),
+                &detail("$0.12", "15m", ""),
                 "",
                 "○ notes",
-                &detail("$0.05", "3h00", "–"),
+                &detail("$0.05", "3h00", ""),
                 "",
             ])[..]
         );
@@ -545,23 +617,29 @@ mod tests {
             strs(&[
                 "",
                 "• Usage",
-                &format!("{ELBOW}5h ━━━━━━━━  58% 2h33"),
+                &format!("{ELBOW}5h ━━━━━━━━  58%  2h33"),
                 "     7d ━━━━━━━━  31% 2d18h",
                 "",
                 "• Today               $9.59",
                 &format!("{ELBOW}+1,376 −58 lines"),
-                "     4 sessions · 12m wait",
+                "     4 sessions · ⏳ 12m",
                 "",
-                "• Spend 7d           $24.00",
-                &format!("{ELBOW}We                $0.0"),
-                "     Th ━━━━           $2.0",
-                "     Fr ━━━━━━━        $4.0",
-                "     Sa ━━━━━━━━━━     $6.0",
-                "     Su ━━━━━━━━━━━━━━ $8.0",
-                "     Mo ━━             $1.0",
-                "     Tu ━━━━━          $3.0",
+                "• Last 7 days        $24.00",
+                &format!("{ELBOW}Wed              $0.00"),
+                "     Thu ━━━          $2.00",
+                "     Fri ━━━━━━       $4.00",
+                "     Sat ━━━━━━━━━    $6.00",
+                "     Sun ━━━━━━━━━━━━ $8.00",
+                "     Mon ━━           $1.00",
+                "     Tue ━━━━         $3.00",
             ])[..]
         );
+        // Every right edge is the totals' one
+        let edge = |l: &String| l.chars().count();
+        for row in [6, 9, 12, 15, 18] {
+            assert_eq!(edge(&b[row]), edge(&b[b.len() - 1]), "{}", b[row]);
+        }
+        assert_eq!(edge(&b[b.len() - 15]), edge(&b[b.len() - 1]));
         // Today's row is no different from the others
         assert!(!lines[49].spans.iter().any(|s| s.style == STRONG));
     }
@@ -575,7 +653,7 @@ mod tests {
             b[..2],
             strs(&["! Revisar PR do módulo   3m", "  de pagamentos"])[..]
         );
-        assert_eq!(b[2], detail("$1.00", "1m", "–"));
+        assert_eq!(b[2], detail("$1.00", "1m", ""));
         // Too long for two lines: the second is cut
         let longer = e(
             "@1",
@@ -597,10 +675,10 @@ mod tests {
         // 21 cells: one line beside the room kept for the waiting time, at any time
         let name = "aaaaaaaaaa bbbbbbbbbb";
         let lines = |waited| entry_lines(&entry_named(name, waited), false, NOW).len();
-        assert_eq!([lines(0.0), lines(120.0), lines(36_000.0)], [2, 2, 2]);
+        assert_eq!([lines(0.0), lines(120.0), lines(36_000.0)], [1, 1, 1]);
         let longer = "aaaaaaaaaa bbbbbbbbbbb";
         let lines = |waited| entry_lines(&entry_named(longer, waited), false, NOW).len();
-        assert_eq!([lines(0.0), lines(120.0), lines(36_000.0)], [3, 3, 3]);
+        assert_eq!([lines(0.0), lines(120.0), lines(36_000.0)], [2, 2, 2]);
     }
 
     fn entry_named(name: &str, waited: f64) -> Entry {
@@ -653,18 +731,25 @@ mod tests {
             body(&entry_lines(&entry, false, NOW))[1].clone()
         };
         assert_eq!(model("Opus 5.5"), detail("$67.05", "10m", "Opus"));
+        assert_eq!(model("opus"), detail("$67.05", "10m", "Opus"));
         assert_eq!(
             model("Sonnet 5.5 (1M context)"),
             detail("$67.05", "10m", "Sonnet")
         );
-        assert_eq!(model("claude-opus-4-1"), detail("$67.05", "10m", "–"));
-        // A cost wider than its column leaves no room for a whole family
+        assert_eq!(model("claude-opus-4-1"), detail("$67.05", "10m", "Opus"));
+        // A model of no known family shows without its prefix, when it fits whole
+        assert_eq!(model("claude-new-1"), detail("$67.05", "10m", "new-1"));
+        assert_eq!(
+            model("claude-much-too-long-1"),
+            detail("$67.05", "10m", "much-…")
+        );
+        // A cost wider than its column takes the room from the model's name
         let rich = Entry {
             model: Some("Sonnet 5.5".into()),
-            ..eu("@1", "web", Status::Idle, NOW, 10_000.0, 600.0)
+            ..eu("@1", "web", Status::Idle, NOW, 100_000.0, 600.0)
         };
         let b = body(&entry_lines(&rich, false, NOW));
-        assert_eq!(b[1], format!("{ELBOW}$10000.00   10m  –"));
+        assert_eq!(b[1], format!("{ELBOW}S… ·  10m · $100000.00"));
     }
 
     #[test]
@@ -673,9 +758,14 @@ mod tests {
             .iter()
             .map(|e| body(&entry_lines(e, false, NOW))[1].clone())
             .collect();
-        let at = |l: &String, c: char| l.chars().position(|x| x == c);
+        let width = |l: &String| l.chars().count();
+        assert!(lines.iter().all(|l| width(l) == 27), "{lines:#?}");
+        // The dots line up from entry to entry
+        let at = |l: &String, i: usize| l.chars().nth(i);
         assert!(
-            lines.iter().all(|l| at(l, '–') == at(&lines[0], '–')),
+            lines
+                .iter()
+                .all(|l| at(l, 12) == Some('·') && at(l, 19) == Some('·')),
             "{lines:#?}"
         );
         let big = eu(
@@ -687,7 +777,13 @@ mod tests {
             12.0 * 3600.0 + 300.0,
         );
         let b = body(&entry_lines(&big, false, NOW));
-        assert_eq!(b[1], detail("$123.45", "12h05", "–"));
+        // Wider figures take their room from the model's column, never cut
+        assert_eq!(b[1], format!("{ELBOW}–    · 12h05 · $123.45"));
+        let days = eu("@1", "web", Status::Idle, NOW, 1.0, 3.0 * 86400.0);
+        assert_eq!(
+            body(&entry_lines(&days, false, NOW))[1],
+            format!("{ELBOW}–     · 3d00h ·  $1.00")
+        );
     }
 
     #[test]
@@ -761,16 +857,31 @@ mod tests {
     }
 
     #[test]
-    fn unknown_usage_shows_dashes() {
+    fn unknown_usage_leaves_out_what_is_unknown() {
+        // Nothing known: no `⎿` line at all
         let lines = entry_lines(&e("@1", "new", Status::Working, NOW), false, NOW);
-        assert_eq!(body(&lines)[1], detail("–", "–", "–"));
+        assert_eq!(lines.len(), 1);
+        // Only the model unknown: the line without it
+        let no_model = eu("@1", "new", Status::Idle, NOW, 0.2, 10.0);
+        assert_eq!(
+            body(&entry_lines(&no_model, false, NOW))[1],
+            detail("$0.20", "<1m", "")
+        );
         let only_cost = Entry {
             cost: Some(0.5),
             ..e("@1", "new", Status::Idle, NOW)
         };
         assert_eq!(
             body(&entry_lines(&only_cost, false, NOW))[1],
-            detail("$0.50", "–", "–")
+            detail("$0.50", "–", "")
+        );
+        let only_model = Entry {
+            model: Some("Haiku 5.5".into()),
+            ..e("@1", "new", Status::Idle, NOW)
+        };
+        assert_eq!(
+            body(&entry_lines(&only_model, false, NOW))[1],
+            detail("–", "–", "Haiku")
         );
     }
 
@@ -790,7 +901,7 @@ mod tests {
             ..Stats::default()
         };
         let lines = body(&column(&entries(), "@3", &stats, NOW, 30, &[]));
-        assert!(lines.contains(&"• Spend 7d           $24.00".to_owned()));
+        assert!(lines.contains(&"• Last 7 days        $24.00".to_owned()));
         assert!(!lines.contains(&"• Usage".to_owned()));
     }
 
@@ -827,8 +938,8 @@ mod tests {
     fn a_long_name_that_does_not_fit_leaves_its_entry_out() {
         let long = e("@1", "a name long enough for two lines", Status::Idle, NOW);
         let laid = lay(std::slice::from_ref(&long));
-        assert_eq!(fitting(&laid, 2), 0);
-        assert_eq!(fitting(&laid, 3), 1);
+        assert_eq!(fitting(&laid, 1), 0);
+        assert_eq!(fitting(&laid, 2), 1);
     }
 
     #[test]
@@ -896,7 +1007,7 @@ mod tests {
         };
         let roomy = body(&column(&entries()[..2], "@1", &with_day, NOW, 40, &[]));
         assert!(roomy.contains(&"• Today               $1.00".to_owned()));
-        assert!(roomy.contains(&"     2 sessions · 0m wait".to_owned()));
+        assert!(roomy.contains(&"     2 sessions · ⏳ <1m".to_owned()));
         let tight = body(&column(&entries()[..2], "@1", &with_day, NOW, 23, &[]));
         assert!(!tight.concat().contains("Today"));
         assert!(tight.iter().any(|l| l.contains("vehicle.k265")));
@@ -905,16 +1016,83 @@ mod tests {
     }
 
     #[test]
-    fn a_new_run_keeps_its_whole_name() {
+    fn a_new_run_shows_under_a_minute() {
         let name = "x".repeat(DETAIL_ROOM);
         let run = Run {
             name: name.clone(),
             started: NOW - 30.0,
         };
+        let cut = format!("{}…", "x".repeat(DETAIL_ROOM - 5));
         assert_eq!(
             body(&runs_lines(&[run], NOW, 5))[2],
-            format!("{ELBOW}{name}")
+            format!("{ELBOW}{cut} <1m")
         );
+        let long = Run {
+            name: "nightly".into(),
+            started: NOW - 3.0 * 86400.0,
+        };
+        assert!(body(&runs_lines(&[long], NOW, 5))[2].ends_with(" 3d00h"));
+    }
+
+    #[test]
+    fn a_very_short_column_keeps_the_sessions_and_drops_whole_blocks() {
+        let stats = Stats {
+            day: Some(day(1376, 58, 4, 720.0)),
+            ..stats()
+        };
+        // Five rows: no statistics and no mascot, the sessions first
+        let b = body(&column(&entries(), "@3", &stats, NOW, 5, &[]));
+        assert_eq!(b[0], "! web                    3m");
+        assert_eq!(b[1], detail("$3.10", "40m", ""));
+        assert!(b[3].ends_with("vehicle.k265"));
+        assert_eq!(name_at_in(&stats, 0, 5).as_deref(), Some("web"));
+        assert_eq!(name_at_in(&stats, 3, 5).as_deref(), Some("vehicle.k265"));
+        // Fourteen rows: the mascot and the quota, the week's chart dropped whole
+        let b = body(&column(&entries(), "@3", &stats, NOW, 14, &[]));
+        assert_eq!(b[5], "! web                    3m");
+        assert!(b.contains(&"• Usage".to_owned()));
+        assert!(!b.concat().contains("Last 7 days"));
+        assert!(!b.iter().any(|l| l.contains(" $2.00")));
+        // Every block shown has its title
+        for height in 1..=40 {
+            let b = body(&column(&entries(), "@3", &stats, NOW, height, &[]));
+            let chart = b.iter().any(|l| l.contains("Thu "));
+            assert_eq!(
+                chart,
+                b.concat().contains("Last 7 days"),
+                "{height}: {b:#?}"
+            );
+            let quota = b.iter().any(|l| l.contains("5h "));
+            assert_eq!(quota, b.contains(&"• Usage".to_owned()), "{height}: {b:#?}");
+        }
+    }
+
+    #[test]
+    fn every_session_that_needs_you_shows_before_the_statistics() {
+        let mut list = entries();
+        list[1].status = Status::Input;
+        let b = body(&column(&list, "@3", &stats(), NOW, 22, &[]));
+        assert!(b.iter().any(|l| l.contains("web")));
+        assert!(b.iter().any(|l| l.contains("vehicle.k265")));
+        assert!(b.contains(&"• Usage".to_owned()));
+    }
+
+    fn name_at_in(stats: &Stats, y: u16, height: u16) -> Option<String> {
+        entry_at(&entries(), y, height, stats).map(|e| e.name.clone())
+    }
+
+    #[test]
+    fn no_sessions_says_so() {
+        let empty = Stats {
+            week: week().into_iter().map(|(d, _)| (d, 0.0)).collect(),
+            ..Stats::default()
+        };
+        let lines = column(&[], "", &empty, NOW, 30, &[]);
+        let b = body(&lines);
+        assert_eq!(b[5], "  No sessions");
+        assert!(lines[5].spans.iter().any(|s| s.style == INACTIVE));
+        assert_eq!(b[29], "• Last 7 days         $0.00");
+        assert!(b[6..29].iter().all(String::is_empty));
     }
 
     #[test]
@@ -948,7 +1126,7 @@ mod tests {
         let list = [odd.clone(), notes.clone(), first.clone()];
         assert_eq!(ordered(&list), vec![&first, &odd, &notes]);
         let laid = lay(std::slice::from_ref(&odd));
-        assert_eq!((fitting(&laid, 10), laid[0].height()), (1, 2));
+        assert_eq!((fitting(&laid, 10), laid[0].height()), (1, 1));
     }
 
     #[test]

@@ -4,11 +4,11 @@ use chrono::{DateTime, Datelike, Local};
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 
-use crate::ui::line::{ljust, pad_right, push, styled};
-use crate::ui::picker::{self, hints_line, list_lines, search_box, Picker, Row};
+use crate::ui::line::{ljust, pad_right, push, styled, width_of};
+use crate::ui::picker::{self, hints_lines, list_lines, search_box, Picker, Row};
 use crate::ui::sidebar;
 use crate::ui::stats::{panel_lines, stats_lines, Stats, PANEL_CONTENT, PANEL_WIDTH};
-use crate::ui::words::{MASCOT, MASCOT_ROWS, MONTHS, SOFT, STRONG, WEEKDAYS};
+use crate::ui::words::{self, MASCOT, MASCOT_ROWS, MONTHS, SOFT, STRONG, WEEKDAYS};
 
 /// The columns between the list and the statistics, which take the sidebar's width on the right.
 pub const GAP: usize = 4;
@@ -19,11 +19,14 @@ pub const LIST_MAX: usize = 72;
 const MASCOT_CELLS: usize = 10;
 /// The header, a blank line, the search box and a blank line, above the list.
 const TOP: usize = 8;
+/// The lines the keys take at the foot of the page, under a blank line.
+const KEYS: usize = 2;
 
-/// The mascot beside the name, today's date and how many sessions are open.
+/// The mascot beside the name, today's date and how many sessions are open, in `width` columns.
 ///
-/// The date is in local time, as `"Wed 4 Nov"`; it is left empty for a time out of range.
-pub fn header(opened: usize, now: f64) -> Vec<Line<'static>> {
+/// The date is in local time, as `"Wed 4 Nov"`; it is left empty for a time out of range. Too
+/// narrow for both, the count goes first, then the date and the name are cut with an ellipsis.
+pub fn header(opened: usize, now: f64, width: usize) -> Vec<Line<'static>> {
     // As Python's `time.localtime`, which floors the seconds
     let date = DateTime::from_timestamp(now.floor() as i64, 0)
         .map(|t| {
@@ -35,9 +38,20 @@ pub fn header(opened: usize, now: f64) -> Vec<Line<'static>> {
     let plural = if opened == 1 { "" } else { "s" };
     let count = format!("{opened} session{plural} open");
     let mascot = MASCOT_ROWS.map(|row| format!(" {}", ljust(row, MASCOT_CELLS)));
+    // The mascot and the space before it
+    let room = width.saturating_sub(1 + MASCOT_CELLS);
+    let both = format!("{date} · {count}");
+    let today = if width_of(&both) <= room {
+        both
+    } else {
+        words::fit(&date, room)
+    };
     vec![
-        styled(&[(&mascot[0], MASCOT), ("claude-sessions", STRONG)]),
-        styled(&[(&mascot[1], MASCOT), (&format!("{date} · {count}"), SOFT)]),
+        styled(&[
+            (&mascot[0], MASCOT),
+            (&words::fit("claude-sessions", room), STRONG),
+        ]),
+        styled(&[(&mascot[1], MASCOT), (&today, SOFT)]),
         styled(&[(&mascot[2], MASCOT)]),
     ]
 }
@@ -77,7 +91,7 @@ pub fn footer(
 fn right_side(stats: &Stats, now: f64, width: usize, height: usize) -> (Vec<Line<'static>>, usize) {
     // The list keeps at least the Alt+n panel's width beside the statistics
     let fits = |stats_width: usize| width >= picker::WIDTH + GAP + stats_width;
-    let room = height.saturating_sub(2);
+    let room = height.saturating_sub(1 + KEYS);
     if fits(PANEL_WIDTH) {
         let mut panel = panel_lines(stats, now, PANEL_CONTENT, true);
         if panel.len() > room {
@@ -113,8 +127,8 @@ fn append(line: &mut Line<'static>, tail: Line<'static>) {
 /// the wide statistics sit right after it, the two centred together. A terminal too narrow or
 /// short for them gets the sidebar's statistics, and one too narrow for those the list alone.
 ///
-/// The lines are those Python draws, even when one is wider than the screen (the header on a
-/// narrow terminal): the terminal crops them. A screen under 2 lines keeps its first lines.
+/// The keys take the last two lines, under a blank one; keys that fit on one line leave two
+/// blank lines over them. A screen of three lines or fewer shows the keys alone.
 ///
 /// # Arguments
 /// * `picker`: the folder list and what the user did in it; its cursor is kept in range.
@@ -139,7 +153,7 @@ pub fn screen(
     } else {
         width.saturating_sub(right_width + GAP)
     });
-    let mut left = header(opened, now);
+    let mut left = header(opened, now, list_width);
     left.push(Line::default());
     // Out of a search, the box tells how to start one
     let hint = if searching {
@@ -155,11 +169,11 @@ pub fn screen(
         list_width,
     ));
     left.push(Line::default());
-    let room = height.saturating_sub(TOP + 2).max(1);
+    let room = height.saturating_sub(TOP + 1 + KEYS).max(1);
     picker.fit_found(room);
     let shown = picker.shown();
     left.extend(list_lines(picker, &shown, now, room, list_width));
-    let rows = height.saturating_sub(2);
+    let rows = height.saturating_sub(1 + KEYS);
     left.resize(rows.max(left.len()), Line::default());
     // The list and the statistics sit together in the middle of the terminal
     let used = list_width
@@ -187,10 +201,12 @@ pub fn screen(
             indented(line)
         })
         .collect();
-    lines.push(Line::default());
     let keys_width = width.saturating_sub(1 + margin.len());
     let keys = footer(shown.get(picker.cursor), picker, searching);
-    lines.push(indented(hints_line(&keys, keys_width)));
+    let foot = hints_lines(&keys, keys_width, KEYS);
+    // On the last lines, whether the keys take one or two
+    lines.resize(height.saturating_sub(foot.len()), Line::default());
+    lines.extend(foot.into_iter().map(indented));
     lines.truncate(height);
     lines
 }
@@ -280,19 +296,19 @@ mod tests {
 
     #[test]
     fn header_names_the_day_and_the_open_sessions() {
-        let lines = texts(&header(1, now()));
+        let lines = texts(&header(1, now(), 80));
         assert!(lines[0].ends_with("claude-sessions"), "{}", lines[0]);
         assert!(
             lines[1].ends_with("Wed 4 Nov · 1 session open"),
             "{}",
             lines[1]
         );
-        assert!(texts(&header(3, now()))[1].contains("3 sessions open"));
+        assert!(texts(&header(3, now(), 80))[1].contains("3 sessions open"));
     }
 
     #[test]
     fn header_puts_the_mascot_in_ten_columns_after_a_space() {
-        let lines = texts(&header(0, now()));
+        let lines = texts(&header(0, now(), 80));
         assert_eq!(lines.len(), 3);
         assert_eq!(lines[0], "  ▐▛███▜▌  claude-sessions");
         assert_eq!(lines[1], " ▝▜█████▛▘ Wed 4 Nov · 0 sessions open");
@@ -314,7 +330,7 @@ mod tests {
         assert_eq!(idle[3], format!("╰{border}╯"));
         assert_eq!(idle[4], "");
         // While searching, nothing typed yet: the panel's placeholder after the cursor
-        assert!(box_of(&mut p, true)[2].starts_with("│ ❯ _Search folders and sessions…"));
+        assert!(box_of(&mut p, true)[2].starts_with("│ ❯ _ Search folders and sessions…"));
         p.query = "ap".into();
         assert!(box_of(&mut p, true)[2].starts_with("│ ❯ ap_ "));
         // A search ended keeps its text, with no cursor
@@ -331,32 +347,33 @@ mod tests {
         };
         assert_eq!(
             last(&mut p),
-            "Enter to new session · → to sessions · / to search · q to quit · n to new folder · o \
-             to open folder"
+            "Enter to start a session · → to show sessions · / to search · q to quit · n to add a \
+             folder · o to open a folder"
         );
         let row = p.selected();
         assert_eq!(
             footer(row.as_ref(), &p, false),
             [
-                ("Enter", "new session"),
-                ("→", "sessions"),
+                ("Enter", "start a session"),
+                ("→", "show sessions"),
                 ("/", "search"),
                 ("q", "quit"),
-                ("n", "new folder"),
-                ("o", "open folder")
+                ("n", "add a folder"),
+                ("o", "open a folder")
             ]
         );
         // While searching, n and o are typed: the entries take their Ctrl keys
         let keys = footer(row.as_ref(), &p, true);
         assert_eq!(
             keys[4..],
-            [("Ctrl+n", "new folder"), ("Ctrl+o", "open folder")]
+            [("Ctrl+n", "add a folder"), ("Ctrl+o", "open a folder")]
         );
         // On an entry, its own keys only
         p.key(Key::Entry(Root::New));
         assert_eq!(
             last(&mut p),
-            "Enter/← to close · / to search · q to quit · n to close new folder · o to open folder"
+            "Enter/← to close · / to search · q to quit · n to close New folder · o to open a \
+             folder"
         );
     }
 
@@ -393,7 +410,7 @@ mod tests {
         let stats_at = LIST_MAX + GAP;
         assert!(from(&lines[0], stats_at).trim().starts_with("• Usage"));
         assert!(
-            lines[29].starts_with(" Enter to new session · ← to close"),
+            lines[29].starts_with(" Enter to start a session · ← to hide sessions"),
             "{}",
             lines[29]
         );
@@ -433,6 +450,41 @@ mod tests {
     }
 
     #[test]
+    fn a_footer_too_long_for_a_line_goes_on_a_second_one() {
+        let mut p = picker();
+        let lines = texts(&screen(&mut p, false, 0, &stats(), now(), 100, 20));
+        // The list ends a blank line over the two lines of keys, none of them cut
+        assert_eq!(lines[17], "");
+        let foot: Vec<&str> = lines[18..].iter().map(|l| l.trim_start()).collect();
+        assert_eq!(
+            foot,
+            [
+                "Enter to start a session · → to show sessions · / to search · q to quit · n to \
+                 add a folder",
+                "o to open a folder"
+            ]
+        );
+        // The second line starts under the first
+        let indent = |l: &str| l.len() - l.trim_start().len();
+        assert_eq!(indent(&lines[18]), indent(&lines[19]));
+    }
+
+    #[test]
+    fn a_narrow_header_drops_the_count_then_cuts_the_date() {
+        let line = |width| texts(&header(2, now(), width))[1].clone();
+        assert_eq!(line(80), " ▝▜█████▛▘ Wed 4 Nov · 2 sessions open");
+        assert_eq!(line(30), " ▝▜█████▛▘ Wed 4 Nov");
+        assert_eq!(line(15), " ▝▜█████▛▘ Wed…");
+        assert_eq!(texts(&header(2, now(), 15))[0], "  ▐▛███▜▌  cla…");
+        // Never wider than asked, once the mascot fits
+        for width in 11..60 {
+            for text in texts(&header(2, now(), width)) {
+                assert!(width_of(&text) <= width, "{width}: {text}");
+            }
+        }
+    }
+
+    #[test]
     fn a_footer_too_long_is_cut_with_an_ellipsis() {
         let line = hints_line(&footer(None, &picker(), false), 20);
         assert_eq!(plain(&line), " / to search · q to…");
@@ -449,6 +501,7 @@ mod tests {
             totals: Some(totals),
             ..stats()
         };
+        // The statistics stop over the blank line and the two lines of keys
         let full = panel_lines(&stats, now(), PANEL_CONTENT, true).len() as u16;
         let lines = texts(&screen(
             &mut picker(),
@@ -457,7 +510,7 @@ mod tests {
             &stats,
             now(),
             160,
-            full + 1,
+            full + 2,
         ));
         assert!(!lines.iter().any(|line| line.contains("By model")));
         assert!(lines.iter().any(|line| line.contains("By folder")));
@@ -468,7 +521,7 @@ mod tests {
             &stats,
             now(),
             160,
-            full + 2,
+            full + 3,
         ));
         assert!(roomy.iter().any(|line| line.contains("By model")));
     }
@@ -479,7 +532,7 @@ mod tests {
         p.query = "zzz".into();
         let lines = texts(&screen(&mut p, true, 0, &stats(), now(), 60, 14));
         assert!(lines[5].starts_with("│ ❯ zzz_ "), "{}", lines[5]);
-        assert_eq!(lines[8], "    nothing matches");
+        assert_eq!(lines[8], "    Nothing matches");
     }
 
     fn arb_folders() -> impl proptest::strategy::Strategy<Value = Vec<Folder>> {

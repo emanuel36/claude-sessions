@@ -198,14 +198,14 @@ fn click_selects_that_window() {
     side.record("s1", "alpha", Status::Idle);
     side.record("s2", "beta", Status::Idle);
     side.assert_shows("beta", START);
-    // alpha takes rows 5 and 6, a blank row, then beta on rows 8 and 9 (0-based); a press and
-    // a release on row 8, column 4, in SGR encoding (1-based)
+    // With no usage known, each entry is one row: alpha on row 5, a blank row, then beta on
+    // row 7 (0-based); a press and a release on row 7, column 4, in SGR encoding (1-based)
     side.tmux.run(&[
         "send-keys",
         "-l",
         "-t",
         &side.pane,
-        "\x1b[<0;5;9M\x1b[<0;5;9m",
+        "\x1b[<0;5;8M\x1b[<0;5;8m",
     ]);
     let deadline = Instant::now() + Duration::from_secs(2);
     loop {

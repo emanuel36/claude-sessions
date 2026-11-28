@@ -79,34 +79,17 @@ pub(crate) fn floor_div(x: f64, y: f64) -> f64 {
     }
 }
 
-/// Says a length of time the way the sidebar shows it.
+/// Says a length of time, as the sidebar and the statistics show every one: `<1m` under a
+/// minute, `40m` under an hour, `1h12` under a day, then days and hours as `2d18h` or `3d00h`.
 ///
-/// Returns `40m` under an hour, else hours and minutes as `1h12`; empty when `seconds` is
-/// `None` (unknown).
-pub fn span(seconds: Option<f64>) -> String {
-    let Some(seconds) = seconds else {
-        return String::new();
-    };
-    let minutes = floor_div(seconds, 60.0) as i64;
-    if minutes < 60 {
-        format!("{minutes}m")
-    } else {
-        format!("{}h{:02}", minutes / 60, minutes % 60)
-    }
-}
-
-/// How long until a moment, in five cells at most: `40m`, `2h33` or `3d4h`.
-pub fn remaining(seconds: f64) -> String {
-    let seconds = seconds.max(0.0);
-    if seconds < 86400.0 {
-        return span(Some(seconds));
-    }
-    let days = floor_div(seconds, 86400.0) as i64;
-    let hours = floor_div(seconds % 86400.0, 3600.0) as i64;
-    if hours > 0 {
-        format!("{days}d{hours}h")
-    } else {
-        format!("{days}d")
+/// A negative length is a moment already past, said as `<1m`.
+pub fn span(seconds: f64) -> String {
+    let minutes = floor_div(seconds.max(0.0), 60.0) as i64;
+    match minutes {
+        0 => "<1m".to_owned(),
+        1..60 => format!("{minutes}m"),
+        60..1440 => format!("{}h{:02}", minutes / 60, minutes % 60),
+        _ => format!("{}d{:02}h", minutes / 1440, minutes % 1440 / 60),
     }
 }
 
@@ -124,6 +107,31 @@ pub fn waiting_label(seconds: f64) -> String {
 /// An amount in dollars, as `$4.12`; empty when unknown.
 pub fn money(amount: Option<f64>) -> String {
     amount.map_or_else(String::new, |amount| format!("${amount:.2}"))
+}
+
+/// The model families Claude's ids and names start with, lower case.
+const FAMILIES: [&str; 5] = ["opus", "sonnet", "haiku", "fable", "mythos"];
+
+/// A model as the screens name it: its family, as `Opus`, whether it comes as an id
+/// (`claude-opus-4-6`), a display name (`Opus 5.5`) or bare (`opus`).
+///
+/// A model of no known family keeps its name, without a `claude-` prefix.
+pub fn model_name(model: &str) -> String {
+    let model = model.trim();
+    let family = model
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .map(str::to_ascii_lowercase)
+        .find(|word| FAMILIES.contains(&word.as_str()));
+    let Some(family) = family else {
+        return model.strip_prefix("claude-").unwrap_or(model).to_owned();
+    };
+    let mut chars = family.chars();
+    chars
+        .next()
+        .map(|c| c.to_ascii_uppercase())
+        .into_iter()
+        .chain(chars)
+        .collect()
 }
 
 /// Cuts text to a number of terminal columns, marking a cut with an ellipsis.
@@ -287,7 +295,7 @@ mod tests {
 
     use crate::ui::line::cells;
     use crate::ui::words::{
-        age, age_period, bar, bar_style, fit, floor_div, money, remaining, span, thousands,
+        age, age_period, bar, bar_style, fit, floor_div, model_name, money, span, thousands,
         waiting_label, CLAUDE, CURRENT, ERROR, MASCOT, STRONG, SUBTLE, WARNING,
     };
 
@@ -364,21 +372,31 @@ mod tests {
     }
 
     #[test]
-    fn span_is_minutes_then_hours_and_minutes() {
-        assert_eq!(span(Some(59.0)), "0m");
-        assert_eq!(span(Some(2400.0)), "40m");
-        assert_eq!(span(Some(4320.0)), "1h12");
-        assert_eq!(span(Some(10800.0)), "3h00");
-        assert_eq!(span(None), "");
+    fn span_is_minutes_then_hours_then_days_in_one_family() {
+        assert_eq!(span(0.0), "<1m");
+        assert_eq!(span(59.0), "<1m");
+        assert_eq!(span(-5.0), "<1m");
+        assert_eq!(span(60.0), "1m");
+        assert_eq!(span(2400.0), "40m");
+        assert_eq!(span(4320.0), "1h12");
+        assert_eq!(span(10800.0), "3h00");
+        assert_eq!(span(86399.0), "23h59");
+        assert_eq!(span(86400.0 * 3.0 + 4.0 * 3600.0 + 59.0), "3d04h");
+        assert_eq!(span(86400.0 * 2.0 + 18.0 * 3600.0), "2d18h");
+        assert_eq!(span(86400.0 * 3.0 + 60.0), "3d00h");
     }
 
     #[test]
-    fn remaining_is_minutes_hours_then_days() {
-        assert_eq!(remaining(-5.0), "0m");
-        assert_eq!(remaining(2400.0), "40m");
-        assert_eq!(remaining(9180.0), "2h33");
-        assert_eq!(remaining(86400.0 * 3.0 + 4.0 * 3600.0 + 59.0), "3d4h");
-        assert_eq!(remaining(86400.0 * 2.0 + 60.0), "2d");
+    fn model_name_is_the_capitalized_family() {
+        assert_eq!(model_name("claude-opus-4-6"), "Opus");
+        assert_eq!(model_name("Opus 5.5"), "Opus");
+        assert_eq!(model_name("opus"), "Opus");
+        assert_eq!(model_name("Sonnet 5.5 (1M context)"), "Sonnet");
+        assert_eq!(model_name("claude-3-5-haiku-20241022"), "Haiku");
+        assert_eq!(model_name("claude-haiku-4-5[1m]"), "Haiku");
+        assert_eq!(model_name("claude-newmodel-1"), "newmodel-1");
+        assert_eq!(model_name("unknown"), "unknown");
+        assert_eq!(model_name(""), "");
     }
 
     #[test]

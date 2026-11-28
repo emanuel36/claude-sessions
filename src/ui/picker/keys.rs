@@ -36,6 +36,145 @@ pub fn picker_key(key: &KeyEvent) -> Option<picker::Key> {
     })
 }
 
+/// What a key did to the folder list as [`browse`] takes it.
+#[derive(Debug, PartialEq)]
+pub enum Browsed {
+    /// The key did nothing.
+    Ignored,
+    /// The list may have changed.
+    Changed,
+    /// Enter picked a row to open; the search, if any, ended.
+    Open(picker::Row),
+    /// `q`, out of a search.
+    Quit,
+    /// Esc with no search to end or clear.
+    Cancel,
+}
+
+/// Takes a key pressed in the folder list, as the landing page and the Alt+n panel do.
+///
+/// Searching, Esc ends the search and clears it, and keys other than Enter go to the folder
+/// list. Enter opens a disk folder of Open another folder or a create row at once; on a folder
+/// of New folder it picks the parent and the search goes on, its text cleared for the name; on
+/// an entry it closes it (the recent entry, it opens or closes) and the search goes on; on a
+/// folder, a session or a typed path it opens it; with nothing selected it ends the search.
+/// Ctrl+r ends the search and opens the recent entry.
+/// Otherwise `/` starts a search, `n`, `o` and `r` open or close New folder, Open another
+/// folder and the recent entry, `q` quits, Esc clears text left typed or cancels, Backspace
+/// with nothing typed does in a tree or the recent entry what ← does, and the arrows, Enter
+/// and the entries' Ctrl keys go to the list.
+///
+/// # Arguments
+/// * `picker`: the folder list.
+/// * `searching`: whether characters type into the search; `/` sets it and leaving clears it.
+/// * `key`: the key pressed.
+pub fn browse(picker: &mut picker::Picker, searching: &mut bool, key: &KeyEvent) -> Browsed {
+    if key.code == KeyCode::Esc {
+        if !*searching && picker.query.is_empty() {
+            return Browsed::Cancel;
+        }
+        end_search(picker, searching);
+        return Browsed::Changed;
+    }
+    let Some(typed) = picker_key(key) else {
+        return Browsed::Ignored;
+    };
+    if *searching {
+        if typed == picker::Key::Enter {
+            return enter_searching(picker, searching);
+        }
+        if typed == picker::Key::Recent && picker.has_recent() {
+            // The list clears the text and opens the entry, which shows only while nothing is
+            // typed: the search ends with it, and so does its walk
+            *searching = false;
+            picker.key(typed);
+            picker.forget_walks();
+        } else {
+            picker.key(typed);
+        }
+        return Browsed::Changed;
+    }
+    match typed {
+        picker::Key::Char('/') => *searching = true,
+        picker::Key::Char('n') => {
+            picker.key(picker::Key::Entry(picker::Root::New));
+        }
+        picker::Key::Char('o') => {
+            picker.key(picker::Key::Entry(picker::Root::Open));
+        }
+        picker::Key::Char('r') => {
+            picker.key(picker::Key::Recent);
+        }
+        picker::Key::Char('q') => return Browsed::Quit,
+        // With nothing typed, Backspace in a tree or the recent entry does what Left does
+        picker::Key::Backspace if picker.query.is_empty() && on_tree(picker) => {
+            picker.key(typed);
+        }
+        picker::Key::Char(_) | picker::Key::Backspace => return Browsed::Ignored,
+        _ => {
+            if let Some(row) = picker.key(typed) {
+                return Browsed::Open(row);
+            }
+        }
+    }
+    Browsed::Changed
+}
+
+/// Whether the selected row is an entry, a folder of its tree, or a session of the recent
+/// entry.
+fn on_tree(picker: &mut picker::Picker) -> bool {
+    use picker::Row;
+    matches!(
+        picker.selected(),
+        Some(Row::Root { .. } | Row::Dir { .. } | Row::RecentEntry | Row::Recent { .. })
+    )
+}
+
+/// Enter while searching: see [`browse`].
+fn enter_searching(picker: &mut picker::Picker, searching: &mut bool) -> Browsed {
+    use picker::{Root, Row};
+    match picker.selected() {
+        Some(
+            Row::Root { .. }
+            | Row::RecentEntry
+            | Row::Dir {
+                root: Root::New, ..
+            },
+        ) => {
+            picker.key(picker::Key::Enter);
+        }
+        Some(
+            row @ (Row::Dir {
+                root: Root::Open, ..
+            }
+            | Row::Create { .. }
+            | Row::Hit { .. }
+            | Row::Recent { .. }),
+        ) => {
+            end_search(picker, searching);
+            return Browsed::Open(row);
+        }
+        // A folder, one of its sessions or a typed path opens, as the list opens it
+        _ => {
+            if let Some(row) = picker.key(picker::Key::Enter) {
+                end_search(picker, searching);
+                return Browsed::Open(row);
+            }
+            // Nothing to open: the text stays, filtering the list; the walk read for it does not
+            *searching = false;
+            picker.forget_walks();
+        }
+    }
+    Browsed::Changed
+}
+
+/// Ends the search and clears it, with what it searched below and the walk it read.
+fn end_search(picker: &mut picker::Picker, searching: &mut bool) {
+    *searching = false;
+    picker.end_search();
+    picker.forget_walks();
+}
+
 /// Runs `new-window` for a row of the folder list: resume its session, or start one.
 ///
 /// A create row's folder, and any missing parent, is created first, as is the folder of a

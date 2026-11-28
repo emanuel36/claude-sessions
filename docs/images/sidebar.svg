@@ -6,8 +6,8 @@
 <rect x="98.0" y="212" width="159.6" height="18" fill="#262626"/>
 <rect x="14.0" y="230" width="8.4" height="18" fill="#262626"/>
 <rect x="22.4" y="230" width="42.0" height="18" fill="#262626"/>
-<rect x="64.4" y="230" width="159.6" height="18" fill="#262626"/>
-<rect x="224.0" y="230" width="33.6" height="18" fill="#262626"/>
+<rect x="64.4" y="230" width="184.8" height="18" fill="#262626"/>
+<rect x="249.2" y="230" width="8.4" height="18" fill="#262626"/>
 <rect x="257.6" y="212" width="8.4" height="18" fill="#262626"/>
 <rect x="266.0" y="212" width="25.2" height="18" fill="#262626"/>
 <rect x="291.2" y="212" width="33.6" height="18" fill="#262626"/>
@@ -23,28 +23,32 @@
 <text x="39.2" y="117.5" fill="#d7d9de" textLength="100.8" lengthAdjust="spacingAndGlyphs">payments-api</text>
 <text x="232.4" y="117.5" fill="#ff6b80" font-weight="bold" textLength="16.8" lengthAdjust="spacingAndGlyphs">3m</text>
 <text x="39.2" y="135.5" fill="#505050" textLength="8.4" lengthAdjust="spacingAndGlyphs">⎿</text>
-<text x="81.2" y="135.5" fill="#999999" textLength="42.0" lengthAdjust="spacingAndGlyphs">$6.21</text>
-<text x="148.4" y="135.5" fill="#999999" textLength="25.2" lengthAdjust="spacingAndGlyphs">31m</text>
-<text x="190.4" y="135.5" fill="#999999" textLength="33.6" lengthAdjust="spacingAndGlyphs">Opus</text>
+<text x="64.4" y="135.5" fill="#999999" textLength="33.6" lengthAdjust="spacingAndGlyphs">Opus</text>
+<text x="123.2" y="135.5" fill="#999999" textLength="8.4" lengthAdjust="spacingAndGlyphs">·</text>
+<text x="148.4" y="135.5" fill="#999999" textLength="42.0" lengthAdjust="spacingAndGlyphs">31m ·</text>
+<text x="207.2" y="135.5" fill="#999999" textLength="42.0" lengthAdjust="spacingAndGlyphs">$6.21</text>
 <text x="22.4" y="171.5" fill="#ffc107" font-weight="bold" textLength="8.4" lengthAdjust="spacingAndGlyphs">?</text>
 <text x="39.2" y="171.5" fill="#d7d9de" textLength="42.0" lengthAdjust="spacingAndGlyphs">infra</text>
 <text x="232.4" y="171.5" fill="#ffc107" font-weight="bold" textLength="16.8" lengthAdjust="spacingAndGlyphs">7m</text>
 <text x="39.2" y="189.5" fill="#505050" textLength="8.4" lengthAdjust="spacingAndGlyphs">⎿</text>
-<text x="81.2" y="189.5" fill="#999999" textLength="42.0" lengthAdjust="spacingAndGlyphs">$1.12</text>
-<text x="148.4" y="189.5" fill="#999999" textLength="25.2" lengthAdjust="spacingAndGlyphs">10m</text>
-<text x="190.4" y="189.5" fill="#999999" textLength="33.6" lengthAdjust="spacingAndGlyphs">Opus</text>
+<text x="64.4" y="189.5" fill="#999999" textLength="33.6" lengthAdjust="spacingAndGlyphs">Opus</text>
+<text x="123.2" y="189.5" fill="#999999" textLength="8.4" lengthAdjust="spacingAndGlyphs">·</text>
+<text x="148.4" y="189.5" fill="#999999" textLength="42.0" lengthAdjust="spacingAndGlyphs">10m ·</text>
+<text x="207.2" y="189.5" fill="#999999" textLength="42.0" lengthAdjust="spacingAndGlyphs">$1.12</text>
 <text x="22.4" y="225.5" fill="#d77757" font-weight="bold" textLength="8.4" lengthAdjust="spacingAndGlyphs">✽</text>
 <text x="39.2" y="225.5" fill="#ffffff" font-weight="bold" textLength="58.8" lengthAdjust="spacingAndGlyphs">web-app</text>
 <text x="39.2" y="243.5" fill="#505050" textLength="8.4" lengthAdjust="spacingAndGlyphs">⎿</text>
-<text x="81.2" y="243.5" fill="#999999" textLength="42.0" lengthAdjust="spacingAndGlyphs">$3.40</text>
-<text x="148.4" y="243.5" fill="#999999" textLength="25.2" lengthAdjust="spacingAndGlyphs">21m</text>
-<text x="190.4" y="243.5" fill="#999999" textLength="33.6" lengthAdjust="spacingAndGlyphs">Opus</text>
+<text x="64.4" y="243.5" fill="#999999" textLength="33.6" lengthAdjust="spacingAndGlyphs">Opus</text>
+<text x="123.2" y="243.5" fill="#999999" textLength="8.4" lengthAdjust="spacingAndGlyphs">·</text>
+<text x="148.4" y="243.5" fill="#999999" textLength="42.0" lengthAdjust="spacingAndGlyphs">21m ·</text>
+<text x="207.2" y="243.5" fill="#999999" textLength="42.0" lengthAdjust="spacingAndGlyphs">$3.40</text>
 <text x="22.4" y="279.5" fill="#4eba65" font-weight="bold" textLength="8.4" lengthAdjust="spacingAndGlyphs">✓</text>
 <text x="39.2" y="279.5" fill="#d7d9de" textLength="33.6" lengthAdjust="spacingAndGlyphs">docs</text>
 <text x="39.2" y="297.5" fill="#505050" textLength="8.4" lengthAdjust="spacingAndGlyphs">⎿</text>
-<text x="81.2" y="297.5" fill="#999999" textLength="42.0" lengthAdjust="spacingAndGlyphs">$0.58</text>
-<text x="156.8" y="297.5" fill="#999999" textLength="16.8" lengthAdjust="spacingAndGlyphs">5m</text>
-<text x="190.4" y="297.5" fill="#999999" textLength="33.6" lengthAdjust="spacingAndGlyphs">Opus</text>
+<text x="64.4" y="297.5" fill="#999999" textLength="33.6" lengthAdjust="spacingAndGlyphs">Opus</text>
+<text x="123.2" y="297.5" fill="#999999" textLength="8.4" lengthAdjust="spacingAndGlyphs">·</text>
+<text x="156.8" y="297.5" fill="#999999" textLength="33.6" lengthAdjust="spacingAndGlyphs">5m ·</text>
+<text x="207.2" y="297.5" fill="#999999" textLength="42.0" lengthAdjust="spacingAndGlyphs">$0.58</text>
 <text x="22.4" y="459.5" fill="#d77757" textLength="8.4" lengthAdjust="spacingAndGlyphs">•</text>
 <text x="39.2" y="459.5" fill="#ffffff" font-weight="bold" textLength="42.0" lengthAdjust="spacingAndGlyphs">Usage</text>
 <text x="39.2" y="477.5" fill="#505050" textLength="8.4" lengthAdjust="spacingAndGlyphs">⎿</text>
@@ -52,12 +56,12 @@
 <text x="89.6" y="477.5" fill="#d77757" textLength="25.2" lengthAdjust="spacingAndGlyphs">━━━</text>
 <text x="114.8" y="477.5" fill="#505050" textLength="42.0" lengthAdjust="spacingAndGlyphs">━━━━━</text>
 <text x="173.6" y="477.5" fill="#d7d9de" textLength="25.2" lengthAdjust="spacingAndGlyphs">42%</text>
-<text x="207.2" y="477.5" fill="#999999" textLength="33.6" lengthAdjust="spacingAndGlyphs">2h18</text>
+<text x="215.6" y="477.5" fill="#999999" textLength="33.6" lengthAdjust="spacingAndGlyphs">2h18</text>
 <text x="64.4" y="495.5" fill="#999999" textLength="16.8" lengthAdjust="spacingAndGlyphs">7d</text>
 <text x="89.6" y="495.5" fill="#d77757" textLength="42.0" lengthAdjust="spacingAndGlyphs">━━━━━</text>
 <text x="131.6" y="495.5" fill="#505050" textLength="25.2" lengthAdjust="spacingAndGlyphs">━━━</text>
 <text x="173.6" y="495.5" fill="#d7d9de" textLength="25.2" lengthAdjust="spacingAndGlyphs">63%</text>
-<text x="207.2" y="495.5" fill="#999999" textLength="33.6" lengthAdjust="spacingAndGlyphs">3d5h</text>
+<text x="207.2" y="495.5" fill="#999999" textLength="42.0" lengthAdjust="spacingAndGlyphs">3d05h</text>
 <text x="22.4" y="531.5" fill="#d77757" textLength="8.4" lengthAdjust="spacingAndGlyphs">•</text>
 <text x="39.2" y="531.5" fill="#ffffff" font-weight="bold" textLength="42.0" lengthAdjust="spacingAndGlyphs">Today</text>
 <text x="198.8" y="531.5" fill="#ffffff" font-weight="bold" textLength="50.4" lengthAdjust="spacingAndGlyphs">$27.30</text>
@@ -65,31 +69,33 @@
 <text x="64.4" y="549.5" fill="#4eba65" textLength="50.4" lengthAdjust="spacingAndGlyphs">+1,842</text>
 <text x="123.2" y="549.5" fill="#ff6b80" textLength="33.6" lengthAdjust="spacingAndGlyphs">−377</text>
 <text x="165.2" y="549.5" fill="#999999" textLength="42.0" lengthAdjust="spacingAndGlyphs">lines</text>
-<text x="64.4" y="567.5" fill="#999999" textLength="176.4" lengthAdjust="spacingAndGlyphs">6 sessions · 14m wait</text>
+<text x="64.4" y="567.5" fill="#999999" textLength="100.8" lengthAdjust="spacingAndGlyphs">6 sessions ·</text>
+<text x="173.6" y="567.5" fill="#999999" textLength="16.8" lengthAdjust="spacingAndGlyphs">⏳</text>
+<text x="198.8" y="567.5" fill="#999999" textLength="25.2" lengthAdjust="spacingAndGlyphs">14m</text>
 <text x="22.4" y="603.5" fill="#d77757" textLength="8.4" lengthAdjust="spacingAndGlyphs">•</text>
-<text x="39.2" y="603.5" fill="#ffffff" font-weight="bold" textLength="67.2" lengthAdjust="spacingAndGlyphs">Spend 7d</text>
+<text x="39.2" y="603.5" fill="#ffffff" font-weight="bold" textLength="92.4" lengthAdjust="spacingAndGlyphs">Last 7 days</text>
 <text x="190.4" y="603.5" fill="#ffffff" font-weight="bold" textLength="58.8" lengthAdjust="spacingAndGlyphs">$188.40</text>
 <text x="39.2" y="621.5" fill="#505050" textLength="8.4" lengthAdjust="spacingAndGlyphs">⎿</text>
-<text x="64.4" y="621.5" fill="#999999" textLength="16.8" lengthAdjust="spacingAndGlyphs">Th</text>
-<text x="215.6" y="621.5" fill="#999999" textLength="33.6" lengthAdjust="spacingAndGlyphs">$0.0</text>
-<text x="64.4" y="639.5" fill="#999999" textLength="16.8" lengthAdjust="spacingAndGlyphs">Fr</text>
-<text x="89.6" y="639.5" fill="#d77757" textLength="42.0" lengthAdjust="spacingAndGlyphs">━━━━━</text>
-<text x="207.2" y="639.5" fill="#999999" textLength="42.0" lengthAdjust="spacingAndGlyphs">$18.4</text>
-<text x="64.4" y="657.5" fill="#999999" textLength="16.8" lengthAdjust="spacingAndGlyphs">Sa</text>
-<text x="89.6" y="657.5" fill="#d77757" textLength="92.4" lengthAdjust="spacingAndGlyphs">━━━━━━━━━━━</text>
-<text x="207.2" y="657.5" fill="#999999" textLength="42.0" lengthAdjust="spacingAndGlyphs">$42.1</text>
-<text x="64.4" y="675.5" fill="#999999" textLength="16.8" lengthAdjust="spacingAndGlyphs">Su</text>
-<text x="89.6" y="675.5" fill="#d77757" textLength="75.6" lengthAdjust="spacingAndGlyphs">━━━━━━━━━</text>
-<text x="207.2" y="675.5" fill="#999999" textLength="42.0" lengthAdjust="spacingAndGlyphs">$36.5</text>
-<text x="64.4" y="693.5" fill="#999999" textLength="16.8" lengthAdjust="spacingAndGlyphs">Mo</text>
-<text x="89.6" y="693.5" fill="#d77757" textLength="109.2" lengthAdjust="spacingAndGlyphs">━━━━━━━━━━━━━</text>
-<text x="207.2" y="693.5" fill="#999999" textLength="42.0" lengthAdjust="spacingAndGlyphs">$51.2</text>
-<text x="64.4" y="711.5" fill="#999999" textLength="16.8" lengthAdjust="spacingAndGlyphs">Tu</text>
-<text x="89.6" y="711.5" fill="#d77757" textLength="25.2" lengthAdjust="spacingAndGlyphs">━━━</text>
-<text x="207.2" y="711.5" fill="#999999" textLength="42.0" lengthAdjust="spacingAndGlyphs">$12.9</text>
-<text x="64.4" y="729.5" fill="#999999" textLength="16.8" lengthAdjust="spacingAndGlyphs">We</text>
-<text x="89.6" y="729.5" fill="#d77757" textLength="58.8" lengthAdjust="spacingAndGlyphs">━━━━━━━</text>
-<text x="207.2" y="729.5" fill="#999999" textLength="42.0" lengthAdjust="spacingAndGlyphs">$27.3</text>
+<text x="64.4" y="621.5" fill="#999999" textLength="25.2" lengthAdjust="spacingAndGlyphs">Thu</text>
+<text x="207.2" y="621.5" fill="#999999" textLength="42.0" lengthAdjust="spacingAndGlyphs">$0.00</text>
+<text x="64.4" y="639.5" fill="#999999" textLength="25.2" lengthAdjust="spacingAndGlyphs">Fri</text>
+<text x="98.0" y="639.5" fill="#d77757" textLength="33.6" lengthAdjust="spacingAndGlyphs">━━━━</text>
+<text x="198.8" y="639.5" fill="#999999" textLength="50.4" lengthAdjust="spacingAndGlyphs">$18.40</text>
+<text x="64.4" y="657.5" fill="#999999" textLength="25.2" lengthAdjust="spacingAndGlyphs">Sat</text>
+<text x="98.0" y="657.5" fill="#d77757" textLength="75.6" lengthAdjust="spacingAndGlyphs">━━━━━━━━━</text>
+<text x="198.8" y="657.5" fill="#999999" textLength="50.4" lengthAdjust="spacingAndGlyphs">$42.10</text>
+<text x="64.4" y="675.5" fill="#999999" textLength="25.2" lengthAdjust="spacingAndGlyphs">Sun</text>
+<text x="98.0" y="675.5" fill="#d77757" textLength="67.2" lengthAdjust="spacingAndGlyphs">━━━━━━━━</text>
+<text x="198.8" y="675.5" fill="#999999" textLength="50.4" lengthAdjust="spacingAndGlyphs">$36.50</text>
+<text x="64.4" y="693.5" fill="#999999" textLength="25.2" lengthAdjust="spacingAndGlyphs">Mon</text>
+<text x="98.0" y="693.5" fill="#d77757" textLength="92.4" lengthAdjust="spacingAndGlyphs">━━━━━━━━━━━</text>
+<text x="198.8" y="693.5" fill="#999999" textLength="50.4" lengthAdjust="spacingAndGlyphs">$51.20</text>
+<text x="64.4" y="711.5" fill="#999999" textLength="25.2" lengthAdjust="spacingAndGlyphs">Tue</text>
+<text x="98.0" y="711.5" fill="#d77757" textLength="25.2" lengthAdjust="spacingAndGlyphs">━━━</text>
+<text x="198.8" y="711.5" fill="#999999" textLength="50.4" lengthAdjust="spacingAndGlyphs">$12.90</text>
+<text x="64.4" y="729.5" fill="#999999" textLength="25.2" lengthAdjust="spacingAndGlyphs">Wed</text>
+<text x="98.0" y="729.5" fill="#d77757" textLength="50.4" lengthAdjust="spacingAndGlyphs">━━━━━━</text>
+<text x="198.8" y="729.5" fill="#999999" textLength="50.4" lengthAdjust="spacingAndGlyphs">$27.30</text>
 <text x="257.6" y="27.5" fill="#505050" textLength="8.4" lengthAdjust="spacingAndGlyphs">│</text>
 <text x="257.6" y="45.5" fill="#505050" textLength="8.4" lengthAdjust="spacingAndGlyphs">│</text>
 <text x="274.4" y="45.5" fill="#d7d9de" textLength="8.4" lengthAdjust="spacingAndGlyphs">&gt;</text>

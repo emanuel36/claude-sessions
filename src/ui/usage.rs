@@ -20,6 +20,9 @@ const WEEK_DAYS: u64 = 7;
 /// seconds. A longer silence is a suspended machine or a session killed mid-turn, which writes
 /// no event to end its turn; the silences of real turns stay well under it.
 const MAX_SILENCE: f64 = 3600.0;
+/// The most a wait still going counts, in seconds. A session killed while it waited (a crash, a
+/// lost server) writes no next status, and its last wait would otherwise grow for days.
+const MAX_OPEN_WAIT: f64 = 86_400.0;
 
 /// What today's journal adds up to.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
@@ -51,6 +54,8 @@ pub struct Totals {
     pub removed: u64,
     /// Sessions that added anything over the week.
     pub sessions: u32,
+    /// Seconds sessions spent blocked on the user over the week, up to the last call.
+    pub waited: f64,
     /// Dollars of each session over the week.
     pub per_session: HashMap<String, f64>,
     /// What each of the last 7 days cost, oldest first, today last.
@@ -74,6 +79,9 @@ pub struct Reader {
     journals: BTreeMap<NaiveDate, DayReader>,
     key: Option<Key>,
     totals: Totals,
+    /// The waits of the week and of today, read again with the totals.
+    week_waits: Waits,
+    today_waits: Waits,
     /// Splits each session's spend between its models; without it, a session's spend goes to
     /// the model its status line names.
     split: Option<ModelSpend>,
@@ -157,8 +165,14 @@ impl Reader {
             if let Some(split) = &mut self.split {
                 split.save();
             }
+            let events = events_of(&self.journals);
+            let start = |day| midnight_of(day, tz).unwrap_or(now);
+            self.week_waits = Waits::from(&events, first, start(first));
+            self.today_waits = Waits::from(&events, today, start(today));
             self.key = Some(key);
         }
+        // A wait still going grows with the time, whether or not the journal changed
+        self.totals.waited = self.week_waits.at(now);
         &self.totals
     }
 
@@ -195,7 +209,9 @@ impl Reader {
         }
         // The lines need the whole week's costs, which `totals` added up once
         let known = &self.totals.today_by_session;
-        day_summary(&events_of(&self.journals), today, now, Some(known))
+        let mut day = day_summary(&events_of(&self.journals), today, Some(known));
+        day.waited = self.today_waits.at(now);
+        day
     }
 }
 
@@ -282,6 +298,8 @@ fn sum_up(
             .values()
             .filter(|t| t.cost != 0.0 || t.added != 0 || t.removed != 0)
             .count() as u32,
+        // It grows with the time: each call of `Reader::totals` adds it up again
+        waited: 0.0,
         per_session: week.iter().map(|(sid, t)| (sid.clone(), t.cost)).collect(),
         days,
         today_by_session: window_totals(events, today),
@@ -375,42 +393,70 @@ fn midnight_of<Tz: TimeZone>(day: NaiveDate, tz: &Tz) -> Option<f64> {
         .map(|t| t.timestamp() as f64)
 }
 
-/// Adds up one day of the journal.
+/// The time sessions spent blocked on the user, an approval or an answer, from a moment on.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Waits {
+    /// Seconds of the waits that ended.
+    closed: f64,
+    /// When each wait still going began, or the moment counted from for one that began before.
+    open: Vec<f64>,
+}
+
+impl Waits {
+    /// The waits from the day `first` on, which begins at `start`: from each status that needs
+    /// you to the session's next status. A wait that began before `first` counts from `start`.
+    fn from(events: &Days, first: NaiveDate, start: f64) -> Self {
+        // Each session's last status and when it began, in the order sessions first show one
+        let mut last: Vec<(&str, &str, f64)> = Vec::new();
+        let mut closed = 0.0;
+        for (&day, evs) in events {
+            for e in evs.iter() {
+                let Some(status) = e.status.as_deref() else {
+                    continue;
+                };
+                let at = e.t.max(start);
+                match last.iter_mut().find(|l| l.0 == e.id) {
+                    Some(l) => {
+                        if day >= first && needs_you(l.1) {
+                            closed += (at - l.2).max(0.0);
+                        }
+                        (l.1, l.2) = (status, at);
+                    }
+                    None => last.push((&e.id, status, at)),
+                }
+            }
+        }
+        let open = (last.iter().filter(|l| needs_you(l.1)))
+            .map(|l| l.2)
+            .collect();
+        Waits { closed, open }
+    }
+
+    /// The seconds waited up to `now`, each wait still going counted up to [`MAX_OPEN_WAIT`].
+    fn at(&self, now: f64) -> f64 {
+        let open = self
+            .open
+            .iter()
+            .map(|&t| (now - t).clamp(0.0, MAX_OPEN_WAIT));
+        self.closed + open.sum::<f64>()
+    }
+}
+
+/// Adds up one day of the journal, its waiting left out (see [`Waits`]).
 ///
-/// `events` holds each day's events, including the days before. `now` ends a wait still going.
+/// `events` holds each day's events, including the days before.
 /// `totals` is [`crate::core::journal::window_totals`] of the events from `today` on, if already
 /// known.
 fn day_summary(
     events: &Days,
     today: NaiveDate,
-    now: f64,
     totals: Option<&HashMap<String, SessionTotals>>,
 ) -> Day {
     let mut day = Day::default();
-    let mut seen = HashSet::new();
-    // Each session's last status and when it began, in the order sessions first show one
-    let mut last: Vec<(&str, &str, f64)> = Vec::new();
-    for e in events.get(&today).copied().unwrap_or_default() {
-        let status = e.status.as_deref();
-        if status != Some(ENDED) {
-            seen.insert(e.id.as_str());
-        }
-        let Some(status) = status else { continue };
-        match last.iter_mut().find(|l| l.0 == e.id) {
-            Some(l) => {
-                if needs_you(l.1) {
-                    day.waited += e.t - l.2;
-                }
-                (l.1, l.2) = (status, e.t);
-            }
-            None => last.push((&e.id, status, e.t)),
-        }
-    }
-    day.waited += last
-        .iter()
-        .filter(|l| needs_you(l.1))
-        .map(|l| (now - l.2).max(0.0))
-        .sum::<f64>();
+    let seen: HashSet<&str> = (events.get(&today).copied().unwrap_or_default().iter())
+        .filter(|e| e.status.as_deref() != Some(ENDED))
+        .map(|e| e.id.as_str())
+        .collect();
     let owned;
     let totals = match totals {
         Some(t) => t,
@@ -439,7 +485,9 @@ mod tests {
     use crate::claude::spend::{ModelSpend, STORED_SPEND};
     use crate::claude::transcript::transcript_path_in;
     use crate::core::journal::{Days, JournalEvent, SessionTotals};
-    use crate::ui::usage::{day_summary, working_hours_in, Day, Reader, Totals};
+    use crate::ui::usage::{
+        day_summary, working_hours_in, Day, Reader, Totals, Waits, MAX_OPEN_WAIT,
+    };
 
     fn tz() -> FixedOffset {
         // Not UTC, so a function that ignores the zone gets the wrong hours and days
@@ -719,7 +767,7 @@ mod tests {
     }
 
     #[test]
-    fn day_summary_adds_up_lines_sessions_and_waiting() {
+    fn day_summary_adds_up_lines_and_sessions() {
         let yesterday = [usage(at(today(), 0, 0) - 60.0, "a", 1.0, 10, 0)];
         let events = [
             status(at(today(), 9, 0), "a", "input"),
@@ -729,12 +777,49 @@ mod tests {
             status(at(today(), 11, 0), "old", "ended"),
         ];
         let days: Days = [(ago(1), &yesterday[..]), (today(), &events[..])].into();
-        let day = day_summary(&days, today(), at(today(), 10, 30), None);
+        let day = day_summary(&days, today(), None);
         // a waited 10 minutes for an answer; b is still waiting, 30 minutes so far
-        assert_eq!(day.waited, 600.0 + 1800.0);
+        let waits = Waits::from(&days, today(), at(today(), 0, 0));
+        assert_eq!(waits.at(at(today(), 10, 30)), 600.0 + 1800.0);
         // Lines count only what the sessions grew by today; an ended session is not one of
         // today's
         assert_eq!((day.added, day.removed, day.sessions), (30, 5, 2));
+    }
+
+    #[test]
+    fn the_weeks_waiting_adds_up_every_day_and_a_wait_still_going() {
+        let before = [status(at(ago(7), 9, 0), "z", "permission")];
+        let monday = [
+            status(at(ago(3), 9, 0), "a", "permission"),
+            status(at(ago(3), 9, 20), "a", "working"),
+        ];
+        let events = [status(at(today(), 10, 0), "b", "input")];
+        let days: Days = [
+            (ago(7), &before[..]),
+            (ago(3), &monday[..]),
+            (today(), &events[..]),
+        ]
+        .into();
+        // a waited 20 minutes three days ago; b waits from 10:00; z has waited since before
+        // the week, with no status since: a session gone without a word, counted a day at most
+        let now = at(today(), 10, 30);
+        let week = Waits::from(&days, ago(6), at(ago(6), 0, 0));
+        assert_eq!(week.at(now), 1200.0 + 1800.0 + MAX_OPEN_WAIT);
+        let today_waits = Waits::from(&days, today(), at(today(), 0, 0));
+        assert_eq!(today_waits.at(now), 1800.0 + (now - at(today(), 0, 0)));
+    }
+
+    #[test]
+    fn a_wait_from_before_the_day_counts_from_its_start() {
+        // An answer asked at 23:50 yesterday, given at 9:00 today
+        let before = [status(at(ago(1), 23, 50), "a", "input")];
+        let after = [status(at(today(), 9, 0), "a", "working")];
+        let days: Days = [(ago(1), &before[..]), (today(), &after[..])].into();
+        let waits = Waits::from(&days, today(), at(today(), 0, 0));
+        assert_eq!(waits.at(at(today(), 10, 0)), 9.0 * 3600.0);
+        // The week holds the whole wait
+        let week = Waits::from(&days, ago(6), at(ago(6), 0, 0));
+        assert_eq!(week.at(at(today(), 10, 0)), 9.0 * 3600.0 + 600.0);
     }
 
     #[test]
@@ -750,7 +835,7 @@ mod tests {
             },
         )]
         .into();
-        let day = day_summary(&days, today(), now(), Some(&given));
+        let day = day_summary(&days, today(), Some(&given));
         assert_eq!((day.added, day.removed), (7, 1));
     }
 
