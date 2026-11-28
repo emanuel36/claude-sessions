@@ -1,5 +1,7 @@
-//! The statistics blocks the sidebar and the landing page share: usage, today and the week's
-//! spend, narrow at the bottom of the sidebar and wide on the landing page.
+//! The statistics blocks the sidebar and the landing page share: usage, today and the last 7
+//! days, narrow at the bottom of the sidebar and wide on the landing page.
+//!
+//! Both say the same things in the same words; the wide one only shows more of them.
 
 use std::collections::BTreeMap;
 
@@ -22,19 +24,22 @@ use crate::ui::words::{
 pub const PANEL_WIDTH: usize = 56;
 /// The room inside the landing page's padding.
 pub const PANEL_CONTENT: usize = PANEL_WIDTH - 2;
-/// Two-letter day names, for the narrow chart.
-const DAY_NAMES: [&str; 7] = ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"];
+/// The title of the block of the last 7 days, narrow and wide.
+const WEEK_TITLE: &str = "Last 7 days";
 /// Active hours: a cell per hour, from no work to the busiest hour.
 const HEAT: [&str; 5] = ["·", "░", "▒", "▓", "█"];
-/// The hours ruled under the active hours.
-const HOURS_RULER: &str = "0     6     12    18";
-/// From this many columns the chart names days with three letters and the quota says
-/// "resets in".
-const WIDE_CHART: usize = 40;
+/// The hours the ruler under the active hours names, every 6 from midnight to midnight.
+const RULED_HOURS: [usize; 5] = [0, 6, 12, 18, 24];
 /// How many names the spend by folder and by model list.
 const TOP_RANKED: usize = 4;
-/// The cells a ranked name takes.
-const RANKED_NAME: usize = 16;
+/// The most cells a ranked name takes; a shorter longest name takes less.
+const RANKED_NAME: usize = 24;
+/// The fewest cells a ranked bar keeps when the names are long.
+const RANKED_BAR: usize = 8;
+/// The cells a quota's percentage takes, right-aligned: ` 100%`.
+const PCT_CELLS: usize = 5;
+/// The cells a quota's reset time takes, right-aligned: `2d18h`.
+const RESET_CELLS: usize = 5;
 
 /// What the bottom of the sidebar shows: today, the quota and the week's spend.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
@@ -53,6 +58,26 @@ pub struct Stats {
     /// Seconds sessions worked in each hour of the day over the last 7 days, for the landing
     /// page's week block.
     pub hours: Vec<f64>,
+}
+
+/// The blocks of the sidebar's statistics to show.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Shown {
+    /// The quota bars.
+    pub(crate) usage: bool,
+    /// Today's spend, lines, sessions and waiting.
+    pub(crate) today: bool,
+    /// The last 7 days' spend, a row per day.
+    pub(crate) week: bool,
+}
+
+impl Shown {
+    /// Every block.
+    pub(crate) const ALL: Shown = Shown {
+        usage: true,
+        today: true,
+        week: true,
+    };
 }
 
 /// A statistics block's `•` line: its name, and its total on the right.
@@ -91,63 +116,82 @@ fn push_bar(line: &mut Line<'static>, value: f64, top: f64, value_text: &str, co
     push(line, ljust(&hbar(value, top, cells), cells + 1), CLAUDE);
 }
 
-/// A `⎿` line with the lines added and removed, cut to the content.
-fn changed(added: u64, removed: u64, content: usize) -> Line<'static> {
+/// A `⎿` line with the lines added and removed.
+fn changed(added: u64, removed: u64) -> Line<'static> {
     let mut line = elbow(true, Style::new());
     push(&mut line, format!("+{}", words::thousands(added)), SUCCESS);
     push(&mut line, format!(" −{}", words::thousands(removed)), ERROR);
     push(&mut line, " lines", INACTIVE);
-    truncate(&mut line, 1 + content);
     line
 }
 
-/// A day's sessions and the time they waited on you, as `4 sessions · 12m wait`.
-fn sessions_waited(day: &Day) -> String {
-    let plural = if day.sessions == 1 { "" } else { "s" };
-    let waited = words::span(Some(day.waited));
-    format!("{} session{plural} · {waited} wait", day.sessions)
+/// Sessions and the time they waited on you, as `4 sessions · ⏳ 12m`.
+fn sessions_waited(sessions: u32, waited: f64) -> String {
+    let plural = if sessions == 1 { "" } else { "s" };
+    format!("{sessions} session{plural} · ⏳ {}", words::span(waited))
 }
 
-/// Today: its spend, the lines changed, the sessions and the time spent waiting.
-///
-/// The counts share the lines' row when they fit, else go on a row of their own.
-fn today_lines(day: &Day, spent: f64, content: usize) -> Vec<Line<'static>> {
-    let mut lines_changed = changed(day.added, day.removed, content);
-    let said = sessions_waited(day);
-    let head = block("Today", &words::money(Some(spent)), content);
+/// The lines changed, then the sessions and the time they waited on you: on the lines' row
+/// when they fit, else on a row of their own. Each row is cut to the content.
+fn activity_lines(
+    added: u64,
+    removed: u64,
+    sessions: u32,
+    waited: f64,
+    content: usize,
+) -> Vec<Line<'static>> {
+    let mut lines_changed = changed(added, removed);
+    let said = sessions_waited(sessions, waited);
     if cell_len(&lines_changed) - 1 + 3 + width_of(&said) <= content {
         push(&mut lines_changed, format!(" · {said}"), INACTIVE);
-        return vec![head, lines_changed];
+        return vec![lines_changed];
     }
+    truncate(&mut lines_changed, 1 + content);
     let mut counts = elbow(false, Style::new());
     let room = content.saturating_sub(ELBOW_CELLS);
     push(&mut counts, words::fit(&said, room), INACTIVE);
-    vec![head, lines_changed, counts]
+    vec![lines_changed, counts]
 }
 
-/// Usage: the 5-hour and 7-day quota bars, with when each resets; none without quota.
+/// Today: its spend, the lines changed, the sessions and the time spent waiting.
+fn today_lines(day: &Day, spent: f64, content: usize) -> Vec<Line<'static>> {
+    let head = block("Today", &words::money(Some(spent)), content);
+    let rows = activity_lines(day.added, day.removed, day.sessions, day.waited, content);
+    std::iter::once(head).chain(rows).collect()
+}
+
+/// Usage: the 5-hour and 7-day quota bars, with when each resets against the right edge;
+/// none without quota.
 fn usage_lines(limits: &BTreeMap<String, Quota>, now: f64, content: usize) -> Vec<Line<'static>> {
-    let wide = content >= WIDE_CHART;
+    let quotas: Vec<(&str, &Quota, String)> = [("5h", "five_hour"), ("7d", "seven_day")]
+        .into_iter()
+        .filter_map(|(label, key)| {
+            let quota = limits.get(key)?;
+            Some((label, quota, words::span(quota.resets_at - now)))
+        })
+        .collect();
+    // The room the longest reset takes, so both bars end in the same column
+    let reset_cells = quotas
+        .iter()
+        .map(|(.., reset)| width_of(reset))
+        .fold(RESET_CELLS, usize::max);
+    let cells = content.saturating_sub(ELBOW_CELLS + 3 + PCT_CELLS + 1 + reset_cells);
     let mut lines = Vec::new();
-    for (label, key) in [("5h", "five_hour"), ("7d", "seven_day")] {
-        let Some(quota) = limits.get(key) else {
-            continue;
-        };
+    for (label, quota, reset) in quotas {
         let mut line = elbow(lines.is_empty(), Style::new());
         push(&mut line, format!("{label} "), INACTIVE);
-        let left = words::remaining(quota.resets_at - now);
-        let reset = if wide {
-            format!("resets in {left}")
-        } else {
-            left
-        };
-        // The room the longest reset takes, so both bars end in the same column
-        let room = if wide { "resets in ".len() } else { 0 } + 5;
-        let cells = content.saturating_sub(ELBOW_CELLS + 3 + 5 + 1 + room);
         line.spans.extend(words::bar(quota.pct, cells));
         let pct = quota.pct.round_ties_even() as i64;
-        push(&mut line, rjust(&format!("{pct}%"), 5), Style::new());
-        push(&mut line, format!(" {reset}"), INACTIVE);
+        push(
+            &mut line,
+            rjust(&format!("{pct}%"), PCT_CELLS),
+            Style::new(),
+        );
+        push(
+            &mut line,
+            format!(" {}", rjust(&reset, reset_cells)),
+            INACTIVE,
+        );
         lines.push(line);
     }
     if !lines.is_empty() {
@@ -162,33 +206,24 @@ fn week_total(week: &[(NaiveDate, f64)]) -> f64 {
     week.iter().fold(0.0, |sum, (_, v)| sum + v)
 }
 
-/// A row per day with a bar scaled to the most expensive one.
-///
-/// A wide block names each day with three letters, a narrow one with two.
+/// A row per day, named with three letters, with a bar scaled to the most expensive one; none
+/// for a week with no spend.
 fn day_rows(week: &[(NaiveDate, f64)], content: usize) -> Vec<Line<'static>> {
     let top = week.iter().map(|(_, v)| *v).fold(0.0, f64::max);
-    let wide = content >= WIDE_CHART;
-    let values: Vec<String> = week
-        .iter()
-        .map(|(_, v)| {
-            if wide {
-                format!("${v:.2}")
-            } else {
-                format!("${v:.1}")
-            }
-        })
-        .collect();
+    if top <= 0.0 {
+        return Vec::new();
+    }
+    let values: Vec<String> = week.iter().map(|(_, v)| words::money(Some(*v))).collect();
     let value_cells = values.iter().map(|v| width_of(v)).max().unwrap_or(0);
     let mut lines = Vec::new();
     for ((day, dollars), value) in week.iter().zip(&values) {
         let weekday = day.weekday().num_days_from_monday() as usize;
-        let name = if wide {
-            words::WEEKDAYS[weekday]
-        } else {
-            DAY_NAMES[weekday]
-        };
         let mut line = elbow(false, Style::new());
-        push(&mut line, format!("{name} "), INACTIVE);
+        push(
+            &mut line,
+            format!("{} ", words::WEEKDAYS[weekday]),
+            INACTIVE,
+        );
         let value = rjust(value, value_cells);
         push_bar(&mut line, *dollars, top, &value, content);
         push(&mut line, value, INACTIVE);
@@ -206,15 +241,33 @@ fn hook_first(lines: &mut [Line<'static>]) {
     }
 }
 
-/// Spend 7d: the total, then a row per day.
+/// The sidebar's last 7 days: the total, then a row per day, or only the total with no spend.
 fn chart_lines(week: &[(NaiveDate, f64)], content: usize) -> Vec<Line<'static>> {
     let mut rows = day_rows(week, content);
     hook_first(&mut rows);
-    let head = block("Spend 7d", &words::money(Some(week_total(week))), content);
+    let head = block(WEEK_TITLE, &words::money(Some(week_total(week))), content);
     std::iter::once(head).chain(rows).collect()
 }
 
+/// The dollars by model added up by the name the screens give each one ([`words::model_name`]),
+/// most expensive first; equal ones keep their order.
+fn by_name(models: &[(String, f64)]) -> Vec<(String, f64)> {
+    let mut named: Vec<(String, f64)> = Vec::new();
+    for (model, dollars) in models {
+        let name = words::model_name(model);
+        match named.iter_mut().find(|(n, _)| *n == name) {
+            Some(entry) => entry.1 += dollars,
+            None => named.push((name, *dollars)),
+        }
+    }
+    named.sort_by(|a, b| b.1.total_cmp(&a.1));
+    named
+}
+
 /// What cost most this week, by name, with a bar scaled to the first.
+///
+/// The names take the longest one's width, up to [`RANKED_NAME`] cells and as much as leaves
+/// the bars [`RANKED_BAR`] cells; the bars take the rest.
 ///
 /// # Arguments
 /// * `ranked`: `(name, dollars)` pairs, most expensive first; the first [`TOP_RANKED`] show.
@@ -226,10 +279,13 @@ fn ranked_rows(ranked: &[(String, f64)], content: usize) -> Vec<Line<'static>> {
     };
     let values: Vec<String> = shown.iter().map(|(_, v)| words::money(Some(*v))).collect();
     let value_cells = values.iter().map(|v| width_of(v)).max().unwrap_or(0);
+    let room = content.saturating_sub(ELBOW_CELLS + 1 + RANKED_BAR + 1 + value_cells);
+    let longest = shown.iter().map(|(n, _)| width_of(n)).max().unwrap_or(0);
+    let name_cells = longest.min(RANKED_NAME).min(room);
     let mut lines = Vec::new();
     for ((name, dollars), value) in shown.iter().zip(&values) {
         let mut line = elbow(false, Style::new());
-        let name = ljust(&words::fit(name, RANKED_NAME), RANKED_NAME + 1);
+        let name = ljust(&words::fit(name, name_cells), name_cells + 1);
         push(&mut line, name, INK);
         let value = rjust(value, value_cells);
         push_bar(&mut line, *dollars, *top, &value, content);
@@ -239,29 +295,46 @@ fn ranked_rows(ranked: &[(String, f64)], content: usize) -> Vec<Line<'static>> {
     lines
 }
 
-/// A cell per hour of the day, darker the longer sessions worked in it, ruled under it.
+/// The ruler under the active hours, `per_hour` cells to an hour: each hour of
+/// [`RULED_HOURS`] at its cell, the last ending with the last hour's cells.
+fn hours_ruler(per_hour: usize) -> String {
+    let cells = 24 * per_hour;
+    let mut ruler = vec![' '; cells];
+    for hour in RULED_HOURS {
+        let label: Vec<char> = hour.to_string().chars().collect();
+        let at = (hour * per_hour).min(cells - label.len());
+        ruler[at..at + label.len()].copy_from_slice(&label);
+    }
+    ruler.into_iter().collect()
+}
+
+/// The hours of the day, darker the longer sessions worked in each, ruled under them; two
+/// cells an hour when `content` has room for them, else one.
 ///
 /// # Arguments
 /// * `hours`: seconds sessions worked in each hour of the day, midnight first; none drawn
 ///   without any work.
-fn hours_lines(hours: &[f64]) -> Vec<Line<'static>> {
+/// * `content`: columns available.
+fn hours_lines(hours: &[f64], content: usize) -> Vec<Line<'static>> {
     let top = hours.iter().copied().fold(0.0, f64::max);
     if top == 0.0 {
         return Vec::new();
     }
+    let per_hour = if content >= ELBOW_CELLS + 48 { 2 } else { 1 };
     let darkest = (HEAT.len() - 1) as f64;
     let mut line = elbow(false, Style::new());
     for &seconds in hours {
         if seconds == 0.0 {
-            push(&mut line, HEAT[0], SUBTLE);
+            push(&mut line, HEAT[0].repeat(per_hour), SUBTLE);
             continue;
         }
         // Rounded up, so any work shows
         let level = -words::floor_div(-seconds * darkest, top);
-        push(&mut line, HEAT[level.clamp(0.0, darkest) as usize], CLAUDE);
+        let cell = HEAT[level.clamp(0.0, darkest) as usize];
+        push(&mut line, cell.repeat(per_hour), CLAUDE);
     }
     let mut ruler = elbow(false, Style::new());
-    push(&mut ruler, HOURS_RULER, INACTIVE);
+    push(&mut ruler, hours_ruler(per_hour), INACTIVE);
     vec![line, ruler]
 }
 
@@ -276,44 +349,36 @@ fn heading(title: &str, content: usize) -> Line<'static> {
     line
 }
 
-/// The landing page's last 7 days in one block: the spend, the lines and sessions, then the
-/// hours worked, the spend per day, by folder and, with `models`, by model.
+/// The landing page's last 7 days in one block: the spend, the lines, sessions and waiting,
+/// then the hours worked, the spend per day, by folder and, with `models`, by model.
 ///
 /// A part with nothing to show is left out with its heading.
 fn week_lines(stats: &Stats, content: usize, models: bool) -> Vec<Line<'static>> {
     let total = words::money(Some(week_total(&stats.week)));
     let mut rows = Vec::new();
-    if let Some(totals) = &stats.totals {
-        let mut summary = changed(totals.added, totals.removed, content);
-        let plural = if totals.sessions == 1 { "" } else { "s" };
-        push(
-            &mut summary,
-            format!(" · {} session{plural}", totals.sessions),
-            INACTIVE,
-        );
-        truncate(&mut summary, 1 + content);
-        rows.push(summary);
-    }
-    let ranked = |pick: fn(&Totals) -> &Vec<(String, f64)>| {
-        stats
-            .totals
-            .as_ref()
-            .map_or_else(Vec::new, |t| ranked_rows(pick(t), content))
-    };
     let mut parts = vec![
-        ("Hours", hours_lines(&stats.hours)),
+        ("Hours", hours_lines(&stats.hours, content)),
         ("Per day", day_rows(&stats.week, content)),
-        ("By folder", ranked(|t| &t.by_project)),
     ];
-    if models {
-        parts.push(("By model", ranked(|t| &t.by_model)));
+    if let Some(totals) = &stats.totals {
+        rows.extend(activity_lines(
+            totals.added,
+            totals.removed,
+            totals.sessions,
+            totals.waited,
+            content,
+        ));
+        parts.push(("By folder", ranked_rows(&totals.by_project, content)));
+        if models {
+            parts.push(("By model", ranked_rows(&by_name(&totals.by_model), content)));
+        }
     }
     for (title, lines) in parts.into_iter().filter(|(_, l)| !l.is_empty()) {
         rows.push(heading(title, content));
         rows.extend(lines);
     }
     hook_first(&mut rows);
-    std::iter::once(block("Last 7 days", &total, content))
+    std::iter::once(block(WEEK_TITLE, &total, content))
         .chain(rows)
         .collect()
 }
@@ -330,28 +395,57 @@ fn spaced(blocks: Vec<Vec<Line<'static>>>) -> Vec<Line<'static>> {
     lines
 }
 
-/// Usage, Today (with `today`) and `last`, a blank line between blocks; each line is padded to
-/// `content + 2` cells.
+/// Usage, Today and `last` as `shown` picks them (Today only with a day to show), a blank line
+/// between blocks; each line is padded to `content + 2` cells.
 fn blocks(
     stats: &Stats,
     now: f64,
     content: usize,
-    today: bool,
+    shown: Shown,
     last: Vec<Line<'static>>,
 ) -> Vec<Line<'static>> {
-    let mut blocks = vec![usage_lines(&stats.limits, now, content)];
-    if let Some(day) = stats.day.as_ref().filter(|_| today) {
+    let mut blocks = Vec::new();
+    if shown.usage {
+        blocks.push(usage_lines(&stats.limits, now, content));
+    }
+    if let Some(day) = stats.day.as_ref().filter(|_| shown.today) {
         blocks.push(today_lines(day, stats.today, content));
     }
-    blocks.push(last);
+    if shown.week {
+        blocks.push(last);
+    }
     spaced(blocks)
         .into_iter()
         .map(|l| finish(l, content))
         .collect()
 }
 
+/// The narrow statistics' blocks that `shown` picks, under a blank line and with one between
+/// blocks; nothing, not even the blank line, when none has lines.
+///
+/// # Arguments
+/// * `stats`: what to show.
+/// * `now`: current time as a Unix timestamp.
+/// * `content`: columns available; each line is padded to `content + 2` cells.
+/// * `shown`: the blocks to show.
+pub(crate) fn narrow_lines(
+    stats: &Stats,
+    now: f64,
+    content: usize,
+    shown: Shown,
+) -> Vec<Line<'static>> {
+    let chart = chart_lines(&stats.week, content);
+    let lines = blocks(stats, now, content, shown, chart);
+    if lines.is_empty() {
+        return lines;
+    }
+    std::iter::once(finish(start(Style::new()), content))
+        .chain(lines)
+        .collect()
+}
+
 /// The statistics at the bottom, under a blank line and with one between blocks: Usage,
-/// Today and Spend 7d.
+/// Today and the last 7 days.
 ///
 /// # Arguments
 /// * `stats`: what to show.
@@ -359,11 +453,15 @@ fn blocks(
 /// * `content`: columns available; each line is padded to `content + 2` cells.
 /// * `today`: whether to show the Today block; it goes first when room is short.
 pub fn stats_lines(stats: &Stats, now: f64, content: usize, today: bool) -> Vec<Line<'static>> {
-    let blank = finish(start(Style::new()), content);
-    let chart = chart_lines(&stats.week, content);
-    std::iter::once(blank)
-        .chain(blocks(stats, now, content, today, chart))
-        .collect()
+    narrow_lines(
+        stats,
+        now,
+        content,
+        Shown {
+            today,
+            ..Shown::ALL
+        },
+    )
 }
 
 /// The landing page's wide statistics, a blank line between blocks: Usage, Today, and the
@@ -374,7 +472,7 @@ pub fn panel_lines(stats: &Stats, now: f64, content: usize, models: bool) -> Vec
         stats,
         now,
         content,
-        true,
+        Shown::ALL,
         week_lines(stats, content, models),
     )
 }
@@ -387,7 +485,8 @@ pub(crate) mod tests {
     use crate::claude::statusline::Quota;
     use crate::ui::line::{cell_len, plain};
     use crate::ui::stats::{
-        hbar, hours_lines, panel_lines, stats_lines, today_lines, Stats, PANEL_WIDTH,
+        by_name, hbar, hours_lines, hours_ruler, narrow_lines, panel_lines, ranked_rows,
+        stats_lines, today_lines, Shown, Stats, PANEL_WIDTH,
     };
     use crate::ui::usage::{Day, Totals};
 
@@ -458,13 +557,104 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_week_with_no_spend_draws_empty_rows() {
+    fn a_week_with_no_spend_shows_only_its_title() {
         let empty = Stats {
             week: week().into_iter().map(|(d, _)| (d, 0.0)).collect(),
             ..Stats::default()
         };
         let b = body(&stats_lines(&empty, NOW, CONTENT, true));
-        assert_eq!(b.last().unwrap(), "     Tu                $0.0");
+        assert_eq!(b, strs(&["", "• Last 7 days         $0.00"]));
+        // The wide block leaves out its per-day part too
+        let wide: Vec<String> = panel_lines(&empty, NOW, PANEL_WIDTH - 2, true)
+            .iter()
+            .map(|l| plain(l).trim_end().to_owned())
+            .collect();
+        assert_eq!(
+            wide,
+            strs(&[" • Last 7 days                                    $0.00"])
+        );
+    }
+
+    #[test]
+    fn the_sidebar_chart_shows_cents_and_three_letter_days() {
+        let b = body(&stats_lines(&stats(), NOW, CONTENT, true));
+        assert_eq!(
+            b[b.len() - 8..],
+            strs(&[
+                "• Last 7 days        $24.00",
+                "  ⎿  Wed              $0.00",
+                "     Thu ━━━          $2.00",
+                "     Fri ━━━━━━       $4.00",
+                "     Sat ━━━━━━━━━    $6.00",
+                "     Sun ━━━━━━━━━━━━ $8.00",
+                "     Mon ━━           $1.00",
+                "     Tue ━━━━         $3.00",
+            ])[..]
+        );
+        // A big spend still fits the 27 cells
+        let rich = Stats {
+            week: week().into_iter().map(|(d, v)| (d, v * 150.0)).collect(),
+            ..Stats::default()
+        };
+        let lines = stats_lines(&rich, NOW, CONTENT, true);
+        assert!(lines.iter().all(|l| cell_len(l) == CONTENT + 2));
+        assert!(body(&lines).last().unwrap().ends_with(" $450.00"));
+    }
+
+    #[test]
+    fn the_quota_resets_end_against_the_right_edge() {
+        let mut limits = limits();
+        limits.get_mut("five_hour").unwrap().resets_at = NOW + 30.0;
+        let stats = Stats {
+            limits,
+            ..Stats::default()
+        };
+        let b = body(&stats_lines(&stats, NOW, CONTENT, true));
+        assert_eq!(
+            b[1..4],
+            strs(&[
+                "• Usage",
+                "  ⎿  5h ━━━━━━━━  58%   <1m",
+                "     7d ━━━━━━━━  31% 2d18h",
+            ])[..]
+        );
+        let edge = |l: &str| l.chars().count();
+        assert_eq!(edge(&b[2]), edge(b.last().unwrap()));
+    }
+
+    #[test]
+    fn narrow_lines_show_the_blocks_asked_for() {
+        let stats = Stats {
+            day: Some(day(1, 2, 3, 60.0)),
+            ..stats()
+        };
+        let shown = |usage, today, week| {
+            let lines = narrow_lines(&stats, NOW, CONTENT, Shown { usage, today, week });
+            body(&lines)
+                .into_iter()
+                .filter(|l| l.starts_with('•'))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            shown(true, true, true),
+            strs(&[
+                "• Usage",
+                "• Today               $9.59",
+                "• Last 7 days        $24.00"
+            ])
+        );
+        assert_eq!(shown(true, false, false), strs(&["• Usage"]));
+        assert!(narrow_lines(
+            &stats,
+            NOW,
+            CONTENT,
+            Shown {
+                usage: false,
+                today: false,
+                week: false
+            }
+        )
+        .is_empty());
     }
 
     #[test]
@@ -480,7 +670,7 @@ pub(crate) mod tests {
         };
         let b = body(&stats_lines(&stats, NOW, CONTENT, true));
         assert_eq!(b[1], "• Today               $0.00");
-        assert!(b.iter().any(|l| l.ends_with(" $0.0")), "{b:#?}");
+        assert_eq!(b.last().unwrap(), "• Last 7 days         $0.00");
         assert!(!b.iter().any(|l| l.contains('-')), "{b:#?}");
     }
 
@@ -510,10 +700,15 @@ pub(crate) mod tests {
         hours[9] = 3600.0;
         let totals = Totals {
             by_project: by.iter().map(|(n, v)| ((*n).into(), *v)).collect(),
-            by_model: vec![("Opus 5.5".into(), 20.0), ("Sonnet 5.5".into(), 4.0)],
+            by_model: vec![
+                ("Opus 5.5".into(), 20.0),
+                ("claude-opus-4-6".into(), 1.0),
+                ("Sonnet 5.5".into(), 4.0),
+            ],
             added: 8940,
             removed: 2115,
             sessions: 38,
+            waited: 4320.0,
             ..Totals::default()
         };
         let mut stats = Stats {
@@ -536,35 +731,40 @@ pub(crate) mod tests {
                 &lines[2],
                 "",
                 " • Today                                          $9.59",
-                "   ⎿  +1,376 −58 lines · 4 sessions · 12m wait",
+                "   ⎿  +1,376 −58 lines · 4 sessions · ⏳ 12m",
                 "",
                 " • Last 7 days                                   $24.00",
-                "   ⎿  +8,940 −2,115 lines · 38 sessions",
+                "   ⎿  +8,940 −2,115 lines · 38 sessions · ⏳ 1h12",
                 &rule("      ", "Hours"),
-                &format!("      {}█{}", "·".repeat(9), "·".repeat(14)),
-                "      0     6     12    18",
+                &format!("      {}██{}", "··".repeat(9), "··".repeat(14)),
+                &format!(
+                    "      0{0}6{0}12{1}18{2}24",
+                    " ".repeat(11),
+                    " ".repeat(10),
+                    " ".repeat(8)
+                ),
                 &rule("      ", "Per day"),
             ])[..]
         );
-        assert!(lines[1].ends_with("58% resets in 2h33"));
-        let column_of = |l: &str| l.chars().position(|c| c == '%');
-        assert_eq!(column_of(&lines[1]), column_of(&lines[2]));
+        // Both resets end against the right edge, as the totals do
+        assert!(lines[1].ends_with("58%  2h33"));
+        assert!(lines[2].ends_with("31% 2d18h"));
+        let edge = |l: &str| l.chars().count();
+        assert_eq!(edge(&lines[1]), edge(&lines[4]));
+        assert_eq!(edge(&lines[2]), edge(&lines[4]));
         assert_eq!(
             lines[13],
             "      Wed                                         $0.00"
         );
         assert!(lines[17].ends_with("━ $8.00"));
         assert_eq!(lines[20], rule("      ", "By folder"));
-        assert!(lines[21].starts_with("      claude-sessions  ") && lines[21].ends_with("$18.40"));
+        assert!(lines[21].starts_with("      claude-sessions ━") && lines[21].ends_with("$18.40"));
         assert!(!lines.iter().any(|l| l.contains(" x ")));
         let n = lines.len();
         assert_eq!(lines[n - 3], rule("      ", "By model"));
-        assert!(
-            lines[n - 2].starts_with("      Opus 5.5         ") && lines[n - 2].ends_with("$20.00")
-        );
-        assert!(
-            lines[n - 1].starts_with("      Sonnet 5.5       ") && lines[n - 1].ends_with("$4.00")
-        );
+        // Models by family, Opus 5.5 and Opus 4.6 added up
+        assert!(lines[n - 2].starts_with("      Opus   ━") && lines[n - 2].ends_with("$21.00"));
+        assert!(lines[n - 1].starts_with("      Sonnet ━") && lines[n - 1].ends_with("$4.00"));
         // No work recorded this week: no hours, nor their heading
         stats.hours = vec![0.0; 24];
         assert_eq!(panel_lines(&stats, NOW, PANEL_WIDTH - 2, true).len(), n - 3);
@@ -588,7 +788,7 @@ pub(crate) mod tests {
         hours[9] = 3600.0;
         hours[10] = 1800.0;
         hours[14] = 100.0;
-        let lines: Vec<String> = hours_lines(&hours)
+        let lines: Vec<String> = hours_lines(&hours, CONTENT)
             .iter()
             .map(|l| {
                 plain(l)
@@ -603,8 +803,62 @@ pub(crate) mod tests {
             lines[0],
             format!("     {}█▒···░{}", "·".repeat(9), "·".repeat(9))
         );
-        assert_eq!(lines[1], "     0     6     12    18");
-        assert!(hours_lines(&[0.0; 24]).is_empty());
+        assert_eq!(lines[1], "     0     6     12    18  24");
+        assert!(hours_lines(&[0.0; 24], CONTENT).is_empty());
+        // With room for two cells an hour each hour takes two
+        let wide = hours_lines(&hours, PANEL_WIDTH - 2);
+        assert_eq!(cell_len(&wide[0]), 1 + 5 + 48);
+        assert!(plain(&wide[0]).contains("██▒▒······░░"));
+    }
+
+    #[test]
+    fn the_hours_ruler_ends_with_24_under_the_last_hour() {
+        assert_eq!(hours_ruler(1), "0     6     12    18  24");
+        let wide = hours_ruler(2);
+        assert_eq!(wide.len(), 48);
+        assert_eq!(wide.find("12"), Some(24));
+        assert!(wide.ends_with("18        24"));
+    }
+
+    #[test]
+    fn ranked_names_take_the_longest_names_width_up_to_a_cap() {
+        let names = |ranked: &[(&str, f64)]| -> Vec<String> {
+            let ranked: Vec<(String, f64)> =
+                ranked.iter().map(|(n, v)| ((*n).to_owned(), *v)).collect();
+            ranked_rows(&ranked, PANEL_WIDTH - 2)
+                .iter()
+                .map(|l| plain(l).trim_end().to_owned())
+                .collect()
+        };
+        let short = names(&[("api", 2.0), ("docs", 1.0)]);
+        assert!(short[0].starts_with("      api  ━"), "{short:#?}");
+        let long = names(&[("a-very-long-folder-name-for-the-list", 2.0), ("api", 1.0)]);
+        assert!(
+            long[0].starts_with("      a-very-long-folder-name… ━"),
+            "{long:#?}"
+        );
+        assert!(long[1].starts_with(&format!("      api{}━", " ".repeat(22))));
+        assert!(long
+            .iter()
+            .all(|l| l.chars().count() == 1 + PANEL_WIDTH - 2));
+    }
+
+    #[test]
+    fn models_add_up_by_family() {
+        let models = [
+            ("claude-sonnet-4-6".to_owned(), 1.0),
+            ("Opus 5.5".to_owned(), 2.0),
+            ("claude-opus-4-6".to_owned(), 0.5),
+            ("claude-new-1".to_owned(), 0.25),
+        ];
+        assert_eq!(
+            by_name(&models),
+            vec![
+                ("Opus".to_owned(), 2.5),
+                ("Sonnet".to_owned(), 1.0),
+                ("new-1".to_owned(), 0.25),
+            ]
+        );
     }
 
     #[test]
@@ -613,6 +867,7 @@ pub(crate) mod tests {
         let lines = today_lines(&big, 1234.5, CONTENT);
         assert!(lines.iter().all(|l| cell_len(l) <= 1 + CONTENT));
         assert_eq!(lines.len(), 3);
+        assert_eq!(body(&lines)[2], "     123 sessions · ⏳ 4d0…");
     }
 
     /// A heading of the landing page's week block, after `lead`.
