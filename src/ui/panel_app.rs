@@ -121,9 +121,12 @@ impl Panel {
         if !self.index.changed(path) || !self.index.read() {
             return false;
         }
+        // The sessions found may change order under the cursor, so it follows its row
+        let before = self.picker.selected();
         self.picker
             .set_sessions(self.scan.searchable(&self.live, &self.index));
         self.picker.indexing = self.index.indexing();
+        self.picker.follow(before);
         true
     }
 

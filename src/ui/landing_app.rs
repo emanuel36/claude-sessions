@@ -223,14 +223,7 @@ impl Landing {
         self.picker.folders = folders;
         self.picker.set_sessions(sessions);
         self.picker.indexing = self.index.indexing();
-        if let Some(before) = before {
-            let at = self
-                .picker
-                .shown()
-                .iter()
-                .position(|r| r.same_line(&before));
-            self.picker.cursor = at.unwrap_or(self.picker.cursor);
-        }
+        self.picker.follow(before);
     }
 
     /// Draws the page; a failed draw keeps the last screen.
