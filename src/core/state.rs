@@ -119,6 +119,11 @@ pub struct Record {
     pub transcript: Option<PathBuf>,
     /// Background tasks still running at the last stop.
     pub background: u32,
+    /// Whether the session leads teammates that run in sessions of their own.
+    pub team_in_panes: bool,
+    /// Set when only running teammates not yet known to have sessions of their own keep the
+    /// lead working: what its own work left it in. `None` once the lead acts again.
+    pub without_team: Option<TeamWait>,
     /// Agents waiting on the user.
     pub pending: Vec<Pending>,
     /// When the session entered its current status.
@@ -135,6 +140,19 @@ pub struct Record {
     pub title: String,
     /// Latest usage numbers.
     pub usage: Option<Usage>,
+}
+
+/// A lead whose turn ended with teammates still running.
+///
+/// Teammates in-process report their work only through the lead, which then shows as working
+/// while they run. Teammates with sessions of their own show what they do there, and the lead
+/// shows its own work instead ([`mark_team_in_panes`]).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TeamWait {
+    /// [`Status::Done`], or [`Status::Shell`] with only shell commands of its own running.
+    pub status: Status,
+    /// When the turn ended.
+    pub since: f64,
 }
 
 /// A background task listed in a `Stop` event.
@@ -206,6 +224,17 @@ pub struct Event {
 const ASKING_TOOLS: [&str; 2] = ["AskUserQuestion", "ExitPlanMode"];
 const FINISHED_TASKS: [&str; 5] = ["completed", "failed", "killed", "stopped", "cancelled"];
 const SHELL_TASK: &str = "shell";
+/// A teammate of an agent team, which may run in a session of its own.
+const TEAMMATE_TASK: &str = "teammate";
+/// Hooks of the lead's own that start or carry on its work.
+const LEAD_ACTS: [&str; 6] = [
+    "UserPromptSubmit",
+    "PreToolUse",
+    "PermissionRequest",
+    "PostToolUse",
+    "PostToolUseFailure",
+    "StopFailure",
+];
 const MAIN_AGENT: &str = "main";
 /// Stands for a prompt known only from a notification, not from a hook of its own.
 const NOTIFIED: &str = "notification";
@@ -257,6 +286,10 @@ pub fn apply_event(record: Option<&Record>, event: &Event, now: f64) -> Record {
         r.transcript = Some(PathBuf::from(path));
     }
 
+    // The lead acts again: its teammates no longer explain its status
+    if agent == MAIN_AGENT && LEAD_ACTS.contains(&event.hook_event_name.as_str()) {
+        r.without_team = None;
+    }
     match event.hook_event_name.as_str() {
         "SessionStart" => {
             // A compaction restarts the context in the middle of a turn: nothing else changes
@@ -264,6 +297,9 @@ pub fn apply_event(record: Option<&Record>, event: &Event, now: f64) -> Record {
                 r.pending.clear();
                 r.status = Status::Idle;
                 r.background = 0;
+                // A resumed or cleared session starts a team anew, maybe in-process
+                r.team_in_panes = false;
+                r.without_team = None;
             }
         }
         "UserPromptSubmit" => {
@@ -312,15 +348,29 @@ pub fn apply_event(record: Option<&Record>, event: &Event, now: f64) -> Record {
                         .is_none_or(|s| !FINISHED_TASKS.contains(&s))
                 })
             };
-            let count = running().count();
-            r.background = u32::try_from(count).unwrap_or(u32::MAX);
-            r.status = if count == 0 {
+            let kind = |t: &BackgroundTask, k: &str| t.kind.as_deref() == Some(k);
+            let own = || running().filter(|t| !kind(t, TEAMMATE_TASK));
+            let alone = if own().next().is_none() {
                 Status::Done
-            } else if running().all(|t| t.kind.as_deref() == Some(SHELL_TASK)) {
+            } else if own().all(|t| kind(t, SHELL_TASK)) {
                 Status::Shell
             } else {
                 Status::Working
             };
+            // See [`TeamWait`]
+            let mates = running().any(|t| kind(t, TEAMMATE_TASK)) && !r.team_in_panes;
+            // Teammates in sessions of their own are no background work of the lead's
+            let count = if mates {
+                running().count()
+            } else {
+                own().count()
+            };
+            r.background = u32::try_from(count).unwrap_or(u32::MAX);
+            r.status = if mates { Status::Working } else { alone };
+            r.without_team = (mates && alone != Status::Working).then_some(TeamWait {
+                status: alone,
+                since: now,
+            });
         }
         "StopFailure" => {
             // A failed turn is over too
@@ -380,9 +430,30 @@ pub fn mark_answered(r: &Record, now: f64) -> Option<Record> {
 pub fn mark_seen(r: &Record, now: f64) -> Record {
     Record {
         status: Status::Idle,
+        without_team: None,
         status_since: now,
         ..r.clone()
     }
+}
+
+/// Marks a lead as leading teammates in sessions of their own, which show what they do: a
+/// turn it ended waiting only on them shows what its own work left it in.
+///
+/// Returns `None` when the lead was already marked.
+pub fn mark_team_in_panes(lead: &Record) -> Option<Record> {
+    if lead.team_in_panes {
+        return None;
+    }
+    let mut r = Record {
+        team_in_panes: true,
+        without_team: None,
+        ..lead.clone()
+    };
+    if let (Status::Working, Some(w)) = (lead.status, lead.without_team) {
+        r.status = w.status;
+        r.status_since = w.since;
+    }
+    Some(r)
 }
 
 /// Settles a session the user stopped with Esc, which fires no hook.
@@ -391,6 +462,7 @@ pub fn mark_interrupted(r: &Record, now: f64) -> Record {
         status: Status::Idle,
         pending: Vec::new(),
         background: 0,
+        without_team: None,
         status_since: now,
         ..r.clone()
     }
@@ -452,9 +524,9 @@ mod tests {
     use proptest::prelude::*;
 
     use crate::core::state::{
-        apply_event, mark_answered, mark_interrupted, mark_seen, new_record, project, since,
-        sort_key, BackgroundTask, Event, Pending, Record, Status, Waiting, INTERRUPTIBLE,
-        NEEDS_YOU, TIMED,
+        apply_event, mark_answered, mark_interrupted, mark_seen, mark_team_in_panes, new_record,
+        project, since, sort_key, BackgroundTask, Event, Pending, Record, Status, Waiting,
+        INTERRUPTIBLE, NEEDS_YOU, TIMED,
     };
 
     const NOW: f64 = 1000.0;
@@ -681,6 +753,65 @@ mod tests {
         // A prompt while the build runs starts a turn that Esc can interrupt
         let again = run(&[event("UserPromptSubmit")], Some(r));
         assert_eq!((again.status, again.background), (Status::Working, 0));
+    }
+
+    #[test]
+    fn stop_with_teammates_running_keeps_what_the_lead_is_left_in() {
+        let left_in = |r: &Record| r.without_team.map(|w| w.status);
+        let mates = [("teammate", "running"), ("teammate", "running")];
+        let r = run(&[event("UserPromptSubmit"), stop(&mates)], None);
+        assert_eq!(
+            (r.status, left_in(&r)),
+            (Status::Working, Some(Status::Done))
+        );
+        let shell = [("teammate", "running"), ("shell", "running")];
+        let r = run(&[stop(&shell)], None);
+        assert_eq!(
+            (r.status, left_in(&r)),
+            (Status::Working, Some(Status::Shell))
+        );
+        let busy = [("teammate", "running"), ("subagent", "running")];
+        assert_eq!(run(&[stop(&busy)], None).without_team, None);
+        // A teammate in-process works through the lead's hooks; a notification is no work
+        let mut in_process = tool("PreToolUse", "Bash");
+        in_process.agent_id = Some("mate".into());
+        let woke = run(&[in_process, event("Notification")], Some(r.clone()));
+        assert_eq!(left_in(&woke), Some(Status::Shell));
+        // The lead's own tool call means it works again
+        let woke = run(&[tool("PreToolUse", "Read")], Some(r.clone()));
+        assert_eq!((woke.status, woke.without_team), (Status::Working, None));
+        // Seen, the turn is settled
+        assert_eq!(mark_seen(&r, 9.0).without_team, None);
+    }
+
+    #[test]
+    fn a_lead_with_its_team_in_panes_shows_its_own_work() {
+        let mates = [("teammate", "running")];
+        let r = run(&[event("UserPromptSubmit"), stop(&mates)], None);
+        // A teammate's session shows up after the turn ended: the lead's turn is over then
+        let marked = mark_team_in_panes(&r).expect("not marked yet");
+        assert_eq!(
+            (marked.status, marked.status_since, marked.without_team),
+            (Status::Done, r.without_team.unwrap().since, None)
+        );
+        assert_eq!(mark_team_in_panes(&marked), None);
+        // Later turns end on the lead's own work at once
+        let shell = [("teammate", "running"), ("shell", "running")];
+        let next = run(&[event("UserPromptSubmit"), stop(&shell)], Some(marked));
+        assert_eq!(
+            (next.status, next.without_team, next.background),
+            (Status::Shell, None, 1)
+        );
+        // A resumed session starts its team anew; a compaction goes on with the turn
+        let compact = Event {
+            source: Some("compact".into()),
+            ..event("SessionStart")
+        };
+        assert!(run(&[compact], Some(next.clone())).team_in_panes);
+        assert!(!run(&[event("SessionStart")], Some(next)).team_in_panes);
+        // Marked while it works, the lead keeps working
+        let busy = run(&[event("UserPromptSubmit")], None);
+        assert_eq!(mark_team_in_panes(&busy).unwrap().status, Status::Working);
     }
 
     #[test]
