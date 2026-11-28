@@ -959,13 +959,9 @@ mod tests {
         assert_eq!(page.picker.query, "web");
         assert!(!page.searching);
         assert_eq!(calls.calls(), Vec::<Vec<String>>::new());
+        // The text keeps searching the sessions: the folder `web` is not listed
         let shown = page.picker.shown();
-        let history: Vec<_> = shown
-            .iter()
-            .filter(|r| r.root().is_none())
-            .map(Row::path)
-            .collect();
-        assert_eq!(history, ["/w/web"]);
+        assert!(!shown.iter().any(|r| matches!(r, Row::Folder { .. })));
     }
 
     #[test]

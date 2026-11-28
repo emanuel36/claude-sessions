@@ -1104,9 +1104,6 @@ mod tests {
     #[test]
     fn screen_draws_two_lines_per_folder_and_the_open_sessions() {
         let mut p = picker(false);
-        // Python's test draws rows for "" under the query "ap"; here the rows follow the
-        // query, and "w" keeps both folders
-        p.query = "w".into();
         p.expanded = set(&["/w/api"]);
         let lines = screen(&mut p, NOW, WIDTH as u16 + 1, 19);
         assert_eq!(lines.len(), 19);
@@ -1116,7 +1113,7 @@ mod tests {
         }
         // The search box, then a blank line, then the list in a gutter for the pointer
         assert!(text[0].starts_with('╭') && text[2].starts_with('╰'));
-        assert!(text[1].starts_with("│ ❯ w_"), "{}", text[1]);
+        assert!(text[1].starts_with("│ ❯ _Search"), "{}", text[1]);
         assert_eq!(text[3], "");
         // The closed entries are not listed: the history comes first
         assert!(text[4].starts_with("❯ ▾ api") && text[4].ends_with("1m ago"));
@@ -1481,21 +1478,18 @@ mod tests {
         p.key(Key::Up);
         assert!(matches!(p.selected(), Some(Row::Root { .. })));
         assert_eq!(hint_texts(&mut p), ["Enter to close", "Esc to cancel"]);
-        // An open folder of the tree, the text filtering the history only
+        // An open folder of the tree, then text typed outside it: a search of the sessions,
+        // which lists no tree
         let (_t, mut p, _) = home_picker();
         for key in [Key::Entry(Root::New), Key::Down, Key::Right] {
             p.key(key);
         }
-        p.query = "x".into();
-        assert_eq!(
-            hint_texts(&mut p),
-            ["Enter to pick as parent", "Esc to cancel"]
-        );
-        p.query.clear();
         assert_eq!(
             hint_texts(&mut p),
             ["Enter to pick as parent", "← to back", "Esc to cancel"]
         );
+        p.query = "x".into();
+        assert_eq!(hint_texts(&mut p), ["Esc to cancel"]);
     }
 
     #[test]

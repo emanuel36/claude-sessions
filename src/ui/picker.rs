@@ -313,6 +313,9 @@ pub struct Picker {
     /// The row the cursor was on when the first character was typed in a tree, to go back to
     /// once the text is cleared.
     typed_at: Option<Row>,
+    /// The row the cursor was on when the first character was typed, to go back to once the
+    /// search ends.
+    searched_from: Option<Row>,
     /// Whether the search cursor is lit now, in its blink; set by the pane before a draw.
     pub cursor_lit: bool,
     /// By folder, when a Claude session last ran in or below it, with the history it was read
@@ -359,6 +362,7 @@ impl Picker {
             recent_scroll: 0,
             latest: RefCell::default(),
             typed_at: None,
+            searched_from: None,
             cursor_lit: true,
             recent: RefCell::default(),
             found: RefCell::default(),
@@ -784,9 +788,7 @@ impl Picker {
     fn found_over(&self) -> usize {
         let typed = self.query.trim();
         let path = (typed.starts_with('/') || typed.starts_with('~')) && (self.is_dir)(typed);
-        let folder = self.folders.iter().any(|f| matches(f, &self.query));
-        // The tab row, the close-matches line, a typed path, then a rule and a folder's two lines
-        1 + usize::from(self.found_all().close) + usize::from(path) + 3 * usize::from(folder)
+        1 + usize::from(self.found_all().close) + usize::from(path)
     }
 
     /// The rows of the sessions `found` that are on show.
@@ -895,13 +897,22 @@ impl Picker {
     }
 
     /// The rows on show: the open entries, each followed by its tree, the recent entry while
-    /// nothing is typed, then the history: a typed path, the sessions found and the folders.
-    /// The cursor is kept on one of them.
+    /// nothing is typed, then the history: a typed path and the folders. While a search of the
+    /// sessions runs, only a typed path and the sessions found. The cursor is kept on one of
+    /// them.
     pub fn shown(&mut self) -> Vec<Row> {
         // Sessions that went away under the same text must not leave the block scrolled past them
         let found = self.found();
         let last_start = found.len().saturating_sub(self.found_shown);
         self.found_scroll = self.found_scroll.min(last_start);
+        // A search of the sessions shows only what it found: no entry, tree or folder
+        if self.found_key().is_some() {
+            let mut out: Vec<Row> = self.history_rows();
+            out.retain(|r| matches!(r, Row::Path { .. }));
+            out.extend(self.hit_rows(&found));
+            self.cursor = self.cursor.min(out.len().saturating_sub(1));
+            return out;
+        }
         let mut out: Vec<Row> = self.open.iter().flat_map(|&r| self.root_rows(r)).collect();
         let mut history = self.history_rows();
         // The sessions found go after a typed path, before the folders
@@ -1020,6 +1031,7 @@ impl Picker {
             if self.query.is_empty() {
                 self.anchor = row.and_then(|r| self.anchor_of(r));
                 self.typed_at = row.cloned();
+                self.searched_from = row.cloned();
             }
             self.query.push(c);
         } else {
@@ -1077,17 +1089,19 @@ impl Picker {
             .or_else(|| shown.iter().position(|r| is_entry(r, root)))
     }
 
-    /// Leaves the search: the text and what it searched below are cleared. The cursor stays on
-    /// its row while listed: rows such as the recent entry come back above it.
+    /// Leaves the search: the text and what it searched below are cleared. The cursor goes back
+    /// to the row it was on when the search began, wherever that row is now, else to the first
+    /// row.
     pub fn end_search(&mut self) {
         if self.query.is_empty() && self.anchor.is_none() {
             return;
         }
-        let row = self.selected();
+        let from = self.searched_from.take();
         self.clear_search();
-        if let Some(row) = row {
-            self.select(|r| r.same_line(&row));
-        }
+        let shown = self.shown();
+        self.cursor = from
+            .and_then(|from| shown.iter().position(|r| r.same_line(&from)))
+            .unwrap_or(0);
     }
 
     /// Clears the text and what it searched below, for a caller that places the cursor itself.
@@ -1096,6 +1110,7 @@ impl Picker {
         self.found_scroll = 0;
         self.tab = None;
         self.anchor = None;
+        self.searched_from = None;
     }
 
     /// Puts the cursor on the folder `path` of an entry's tree.
@@ -1409,24 +1424,31 @@ pub(crate) mod tests {
         p.key(Key::Left);
         assert_eq!(p.cursor, 0);
         assert!(p.expanded.is_empty());
+        p.set_sessions(vec![searchable("s", "web work", "/w/api", 60.0, &[])]);
         p.key(Key::Char('w'));
         assert_eq!((p.query.as_str(), p.cursor), ("w", 0));
         let selected = p.selected().unwrap();
-        assert_eq!(command(&selected).unwrap(), ["-c", "/w/api", "claude"]);
+        assert_eq!(
+            command(&selected).unwrap(),
+            ["-c", "/w/api", "claude --resume s"]
+        );
         p.key(Key::Backspace);
         assert_eq!(p.query, "");
     }
 
     #[test]
-    fn left_returns_to_the_folder_even_when_a_typed_path_matches_it() {
+    fn a_typed_path_is_listed_alone_and_opens_no_folder() {
         let mut p = picker(true);
-        for c in "/w/api".chars() {
-            p.key(Key::Char(c));
-        }
+        type_text(&mut p, "/w/api");
+        // Its folder matches the text too, but a search lists no folder
+        let path = Row::Path {
+            path: "/w/api".into(),
+        };
+        assert_eq!(p.shown(), std::slice::from_ref(&path));
         for key in [Key::Down, Key::Right, Key::Down, Key::Left] {
             p.key(key);
         }
-        assert!(matches!(p.selected(), Some(Row::Folder { .. })));
+        assert_eq!(p.selected(), Some(path));
         assert!(p.expanded.is_empty());
     }
 
@@ -1653,12 +1675,14 @@ pub(crate) mod tests {
     #[test]
     fn closing_the_entry_searched_leaves_the_text_to_the_history() {
         let (_t, mut p, _) = home_picker();
+        p.set_sessions(vec![searchable("s", "An api fix", "/w/api", 60.0, &[])]);
         p.key(Key::Entry(Root::Open));
         type_text(&mut p, "a");
         assert!(p.anchor.is_some());
         p.key(Key::Entry(Root::Open));
         assert_eq!((p.query.as_str(), &p.anchor), ("a", &None));
-        assert_eq!(p.selected().unwrap().path(), "/w/api");
+        // The text now searches the sessions
+        assert_eq!(p.selected().and_then(hit_id), Some("s".to_owned()));
     }
 
     #[test]
@@ -1829,14 +1853,14 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn typing_with_no_entry_open_filters_the_history() {
+    fn typing_with_no_entry_open_searches_the_sessions() {
         let (_t, mut p, _) = home_picker();
+        p.set_sessions(vec![searchable("s", "An api fix", "/w/web", 60.0, &[])]);
         type_text(&mut p, "api");
         assert_eq!(p.anchor, None);
-        let shown = p.shown();
-        let history: Vec<_> = shown.iter().filter(|r| r.root().is_none()).collect();
-        assert_eq!(history, [&folder_row("/w/api", 0)]);
-        assert_eq!(p.selected().unwrap().path(), "/w/api");
+        // The session found, not the folder `api` the text matches
+        let shown: Vec<_> = p.shown().into_iter().map(hit_id).collect();
+        assert_eq!(shown, [Some("s".to_owned())]);
     }
 
     #[test]
@@ -2145,7 +2169,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_folder_matching_by_path_keeps_the_cursor() {
+    fn a_search_lists_no_folder_rows() {
         let mut p = picker(false);
         p.folders.push(Folder {
             path: "/w/vtp".into(),
@@ -2163,9 +2187,12 @@ pub(crate) mod tests {
             &["fix the vtp build"],
         )]);
         type_text(&mut p, "vtp");
+        // The folder `vtp` matches the text too, but a search lists only the sessions found
+        let shown = p.shown();
+        assert!(!shown.iter().any(|r| matches!(r, Row::Folder { .. })));
         assert_eq!(hit_ids(&mut p), ["s"]);
-        assert_eq!(p.selected(), Some(folder_row("/w/vtp", 2)));
-        assert_eq!(p.key(Key::Enter), Some(folder_row("/w/vtp", 2)));
+        assert_eq!(p.selected().and_then(hit_id), Some("s".to_owned()));
+        assert_eq!(p.key(Key::Enter).and_then(hit_id), Some("s".to_owned()));
     }
 
     #[test]
@@ -2390,11 +2417,11 @@ pub(crate) mod tests {
     fn typing_hides_the_recent_entry_and_ctrl_r_clears_the_text() {
         let mut p = recent_picker();
         p.key(Key::Recent);
-        type_text(&mut p, "web");
+        type_text(&mut p, "linkedin");
         assert!(!p.shown().iter().any(Row::is_recent));
-        assert_eq!(p.selected(), Some(folder_row("/w/web", 1)));
+        assert_eq!(p.selected().and_then(hit_id), Some("a".to_owned()));
         // Cleared, the entry is back as it was, the cursor on the folders
-        for _ in 0..3 {
+        for _ in 0.."linkedin".len() {
             p.key(Key::Backspace);
         }
         assert_eq!(recent_ids(&mut p), ["s0", "b", "a"]);
@@ -2561,13 +2588,47 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn ending_a_search_keeps_the_cursor_on_its_row() {
-        let mut p = recent_picker();
-        type_text(&mut p, "web");
-        assert_eq!(p.cursor, 0);
-        // The recent entry comes back above the folder
+    fn ending_a_search_puts_the_cursor_back_where_the_search_began() {
+        let (_t, mut p, _) = home_picker();
+        p.set_sessions(recent_picker().sessions);
+        p.key(Key::Entry(Root::Open));
+        let entry = p.selected().unwrap();
+        type_text(&mut p, "Doc");
+        assert!(p.anchor.is_some());
+        assert_eq!(label(&p.selected().unwrap()), "Documents");
+        // The recent entry comes back above the tree, the cursor back on the entry
         p.end_search();
-        assert_eq!(p.selected(), Some(folder_row("/w/web", 1)));
+        assert!(p.shown().iter().any(|r| matches!(r, Row::RecentEntry)));
+        assert!(p.selected().is_some_and(|r| r.same_line(&entry)));
+    }
+
+    #[test]
+    fn ending_a_search_from_a_found_session_goes_back_to_the_row_searched_from() {
+        let mut p = recent_picker();
+        p.key(Key::Down);
+        p.key(Key::Down);
+        let from = p.selected().unwrap();
+        type_text(&mut p, "linkedin");
+        assert!(matches!(p.selected(), Some(Row::Hit { .. })));
+        p.end_search();
+        assert!(
+            p.selected().is_some_and(|r| r.same_line(&from)),
+            "{:?}",
+            p.selected()
+        );
+    }
+
+    #[test]
+    fn ending_a_search_goes_to_the_first_row_when_the_row_searched_from_is_gone() {
+        let mut p = recent_picker();
+        p.key(Key::Down);
+        type_text(&mut p, "linkedin");
+        p.searched_from = Some(Row::Folder {
+            path: "/w/nowhere".into(),
+            index: 9,
+        });
+        p.end_search();
+        assert_eq!(p.cursor, 0);
     }
 
     #[test]

@@ -280,11 +280,7 @@ mod tests {
     }
 
     #[test]
-    fn typing_filters_and_a_typed_path_opens_there() {
-        let mut keys = chars("web");
-        keys.push(KeyCode::Enter);
-        let (_, _, calls) = drive(&keys);
-        assert_eq!(calls.calls(), [["new-window", "-c", "/w/web", "claude"]]);
+    fn a_typed_path_opens_there() {
         let mut keys = chars("/w/api");
         keys.push(KeyCode::Enter);
         let (_, _, calls) = drive(&keys);
@@ -292,11 +288,11 @@ mod tests {
     }
 
     #[test]
-    fn left_returns_to_the_folder_even_when_a_typed_path_matches_it() {
+    fn a_typed_path_stays_selected_and_opens_no_folder() {
         let mut keys = chars("/w/api");
         keys.extend([KeyCode::Down, KeyCode::Right, KeyCode::Down, KeyCode::Left]);
         let (mut panel, _, _) = drive(&keys);
-        assert!(matches!(panel.picker.selected(), Some(Row::Folder { .. })));
+        assert!(matches!(panel.picker.selected(), Some(Row::Path { .. })));
         assert!(panel.picker.expanded.is_empty());
     }
 

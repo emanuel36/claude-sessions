@@ -41,16 +41,18 @@ fn panel_escape_exits() {
 }
 
 #[test]
-fn panel_typing_filters() {
+fn panel_typing_searches_the_sessions() {
     let Some(panel) = start() else { return };
     panel.assert_shows("alpha-proj", START);
     panel.assert_shows("beta-proj", START);
-    panel.type_text("bet");
-    panel.assert_shows("❯ bet", Duration::from_secs(2));
+    panel.type_text("docs");
+    panel.assert_shows("❯ docs", Duration::from_secs(2));
+    // Only the session found is listed, with its folder: no folder row
+    panel.assert_shows("write the docs", Duration::from_secs(2));
     if !panel.within(Duration::from_secs(2), || {
         !panel.screen().contains("alpha-proj")
     }) {
-        panel.fail("alpha-proj still listed under the search \"bet\"");
+        panel.fail("alpha-proj still listed under the search \"docs\"");
     }
     assert!(panel.screen().contains("beta-proj"), "{}", panel.screen());
 }
