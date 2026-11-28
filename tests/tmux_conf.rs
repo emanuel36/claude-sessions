@@ -310,7 +310,12 @@ fn scheme_a_keys() {
         "{keys}"
     );
     assert!(keys.contains("M-Down run-shell -b \"cst step down #{window_id}\""));
-    assert!(keys.contains("M-n display-popup") && keys.contains("cst new --pick"));
+    // Alt+n does nothing on the landing page, which lists the same folders
+    assert!(
+        keys.contains("M-n if-shell -F \"#{@cs-landing}\" ''"),
+        "{keys}"
+    );
+    assert!(keys.contains("display-popup") && keys.contains("cst new --pick"));
     // tmux 3.2 has no popup title
     assert_eq!(
         keys.contains("-T \" New session \""),
