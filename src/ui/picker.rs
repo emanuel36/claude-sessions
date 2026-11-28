@@ -20,7 +20,8 @@ mod draw;
 pub mod keys;
 
 pub use crate::ui::picker::draw::{
-    entry_hints, hints, hints_line, list_lines, placeholder, screen, search_box, ENTRY_KEYS,
+    entry_hints, hints, hints_line, hints_lines, list_lines, placeholder, screen, search_box,
+    ENTRY_KEYS,
 };
 
 /// How many of a folder's sessions open under it at once; the rest scroll into view.

@@ -168,7 +168,9 @@ fn render(fixture: &Value) -> Option<Vec<Line<'static>>> {
         Some("panel") => {
             let f: PanelFixture = serde_json::from_value(fixture.clone()).expect("panel fixture");
             let mut p = f.list.picker();
-            Some(picker::screen(&mut p, f.now, f.width, f.height))
+            // A panel with text typed is searching
+            let searching = !p.query.is_empty();
+            Some(picker::screen(&mut p, searching, f.now, f.width, f.height))
         }
         _ => None,
     }

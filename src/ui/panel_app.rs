@@ -1,15 +1,16 @@
 //! The Alt+n panel, `cst new --pick`: the folder list that starts a session, in the popup tmux
 //! opens for Alt+n.
 //!
-//! It draws its search line first, then reads the history, which takes a moment when long. It
-//! ends on Esc, Ctrl+C or Ctrl+Q, and once Enter opened a window. It reads Claude's replies
-//! from their index, refreshes the index in the background and reads it again once rewritten.
+//! It draws its search line first, then reads the history, which takes a moment when long. Its
+//! keys are the landing page's: `/` starts a search, `n`, `o` and `r` open the entries. It ends
+//! on `q`, Esc out of a search, Ctrl+C or Ctrl+Q, and once Enter opened a window. It reads
+//! Claude's replies from their index, refreshes the index in the background and reads it again
+//! once rewritten.
 
 use std::collections::HashSet;
 use std::path::Path;
 
 use anyhow::Context;
-use crossterm::event::KeyCode;
 use ratatui::widgets::Paragraph;
 
 use crate::claude::history::HistoryReader;
@@ -20,7 +21,7 @@ use crate::core::state::unix_now;
 use crate::term::tmux::{Cli, Runner};
 use crate::ui::folders::{ReplyIndex, Scan};
 use crate::ui::pane::{self, App, LogOnce, Step};
-use crate::ui::picker::keys::{open, picker_key, quits};
+use crate::ui::picker::keys::{browse, open, quits, Browsed};
 use crate::ui::picker::{self, Picker};
 use crate::ui::runtime::{Msg, Runtime, Schedule, Screen};
 use crate::ui::usage::Reader;
@@ -57,6 +58,8 @@ pub fn main_panel() -> anyhow::Result<()> {
 struct Panel {
     tmux: Box<dyn Runner>,
     picker: Picker,
+    /// Whether the user is typing a search.
+    searching: bool,
     /// The history's sessions, kept to search Claude's replies once their index is rewritten.
     scan: Scan,
     /// The sessions open now, not offered to resume.
@@ -73,13 +76,13 @@ impl Panel {
         Panel {
             tmux,
             picker,
+            searching: false,
             scan: Scan::new(Titles::new(false)),
             live: HashSet::new(),
             index: ReplyIndex::default(),
-            // The popup is on screen while it runs; the search cursor blinks from the start
+            // The popup is on screen while it runs; the search cursor blinks once a search starts
             schedule: Schedule {
                 visible: true,
-                blink: Some(unix_now()),
                 ..Schedule::default()
             },
             draw_error: LogOnce::new("new"),
@@ -127,19 +130,16 @@ impl Panel {
     /// What a message does to the panel.
     fn step(&mut self, msg: Msg) -> Step {
         match msg {
-            Msg::Key(key) if quits(&key) || key.code == KeyCode::Esc => Step::Quit,
-            Msg::Key(key) => {
-                let Some(typed) = picker_key(&key) else {
-                    return Step::Wait;
-                };
-                match self.picker.key(typed) {
-                    Some(row) => {
-                        open(self.tmux.as_ref(), &row);
-                        Step::Quit
-                    }
-                    None => Step::Draw,
+            Msg::Key(key) if quits(&key) => Step::Quit,
+            Msg::Key(key) => match browse(&mut self.picker, &mut self.searching, &key) {
+                Browsed::Ignored => Step::Wait,
+                Browsed::Changed => Step::Draw,
+                Browsed::Open(row) => {
+                    open(self.tmux.as_ref(), &row);
+                    Step::Quit
                 }
-            }
+                Browsed::Quit | Browsed::Cancel => Step::Quit,
+            },
             Msg::Resize => Step::Draw,
             Msg::Changed(path) if self.changed(&path) => Step::Draw,
             // Clicks do nothing
@@ -156,8 +156,8 @@ impl App for Panel {
     fn handle(&mut self, msg: Msg, now: f64, _runtime: &mut Runtime) -> Step {
         let step = self.step(msg);
         if step == Step::Draw {
-            // A key that did something keeps the cursor lit, as a terminal does
-            self.schedule.blink = Some(now);
+            // Typing keeps the cursor lit, as a terminal does; it blinks only while searching
+            self.schedule.blink = self.searching.then_some(now);
         }
         step
     }
@@ -165,7 +165,13 @@ impl App for Panel {
         self.picker.cursor_lit = self.schedule.cursor_lit(now);
         let drawn = screen.draw(|frame| {
             let area = frame.area();
-            let lines = picker::screen(&mut self.picker, now, area.width, area.height);
+            let lines = picker::screen(
+                &mut self.picker,
+                self.searching,
+                now,
+                area.width,
+                area.height,
+            );
             frame.render_widget(Paragraph::new(lines), area);
         });
         if let Err(e) = drawn {
@@ -281,7 +287,7 @@ mod tests {
 
     #[test]
     fn a_typed_path_opens_there() {
-        let mut keys = chars("/w/api");
+        let mut keys = chars("//w/api");
         keys.push(KeyCode::Enter);
         let (_, _, calls) = drive(&keys);
         assert_eq!(calls.calls(), [["new-window", "-c", "/w/api", "claude"]]);
@@ -289,7 +295,7 @@ mod tests {
 
     #[test]
     fn a_typed_path_stays_selected_and_opens_no_folder() {
-        let mut keys = chars("/w/api");
+        let mut keys = chars("//w/api");
         keys.extend([KeyCode::Down, KeyCode::Right, KeyCode::Down, KeyCode::Left]);
         let (mut panel, _, _) = drive(&keys);
         assert!(matches!(panel.picker.selected(), Some(Row::Path { .. })));
@@ -343,17 +349,40 @@ mod tests {
     }
 
     #[test]
-    fn plain_n_and_o_filter() {
-        let (panel, _, _) = drive(&[KeyCode::Char('n'), KeyCode::Char('o')]);
+    fn the_panel_opens_out_of_a_search_and_plain_n_and_o_open_the_entries() {
+        let (panel, steps, _) = drive(&[KeyCode::Char('n')]);
+        assert_eq!(steps, [Step::Draw]);
+        assert_eq!(panel.picker.open, vec![Root::New]);
+        let (panel, _, _) = drive(&[KeyCode::Char('o')]);
+        assert_eq!(panel.picker.open, vec![Root::Open]);
+        assert!(panel.picker.query.is_empty());
+    }
+
+    #[test]
+    fn slash_starts_a_search_where_n_and_o_filter() {
+        let (panel, _, _) = drive(&chars("/no"));
+        assert!(panel.searching);
         assert_eq!(panel.picker.query, "no");
         assert!(panel.picker.open.is_empty());
     }
 
     #[test]
-    fn escape_closes_without_starting_anything() {
+    fn escape_ends_a_search_then_closes() {
+        let (panel, steps, _) = drive(&[KeyCode::Char('/'), KeyCode::Char('a'), KeyCode::Esc]);
+        assert_eq!(steps.last(), Some(&Step::Draw));
+        assert!(!panel.searching && panel.picker.query.is_empty());
         let (_, steps, calls) = drive(&[KeyCode::Esc]);
         assert_eq!(steps, [Step::Quit]);
         assert_eq!(calls.calls(), Vec::<Vec<String>>::new());
+    }
+
+    #[test]
+    fn q_closes_out_of_a_search_and_types_in_one() {
+        let (_, steps, _) = drive(&[KeyCode::Char('q')]);
+        assert_eq!(steps, [Step::Quit]);
+        let (panel, steps, _) = drive(&chars("/q"));
+        assert_eq!(steps.last(), Some(&Step::Draw));
+        assert_eq!(panel.picker.query, "q");
     }
 
     #[test]
@@ -369,7 +398,7 @@ mod tests {
 
     #[test]
     fn enter_with_nothing_listed_stays() {
-        let mut keys = chars("zzz");
+        let mut keys = chars("/zzz");
         keys.push(KeyCode::Enter);
         let (_, steps, calls) = drive(&keys);
         assert_eq!(steps.last(), Some(&Step::Draw));

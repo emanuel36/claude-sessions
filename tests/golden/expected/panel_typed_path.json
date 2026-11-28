@@ -3,7 +3,7 @@
 [{"text": "│", "fg": "idx:244", "bg": "default", "bold": false}, {"text": " ❯ ", "fg": "rgb:#d77757", "bg": "default", "bold": false}, {"text": "/home/dev/work", "fg": "default", "bg": "default", "bold": false}, {"text": "_", "fg": "rgb:#d77757", "bg": "default", "bold": false}, {"text": "                            ", "fg": "default", "bg": "default", "bold": false}, {"text": "│", "fg": "idx:244", "bg": "default", "bold": false}],
 [{"text": "╰──────────────────────────────────────────────╯", "fg": "idx:244", "bg": "default", "bold": false}],
 [{"text": " ", "fg": "default", "bg": "default", "bold": false}],
-[{"text": "❯", "fg": "rgb:#b1b9f9", "bg": "default", "bold": true}, {"text": "   + ", "fg": "idx:2", "bg": "default", "bold": false}, {"text": "open /home/dev/work", "fg": "rgb:#b1b9f9", "bg": "default", "bold": false}],
+[{"text": "❯", "fg": "rgb:#b1b9f9", "bg": "default", "bold": true}, {"text": "   + ", "fg": "idx:2", "bg": "default", "bold": false}, {"text": "Open /home/dev/work", "fg": "rgb:#b1b9f9", "bg": "default", "bold": false}],
 [{"text": " ", "fg": "default", "bg": "default", "bold": false}],
 [{"text": " ", "fg": "default", "bg": "default", "bold": false}],
 [{"text": " ", "fg": "default", "bg": "default", "bold": false}],
@@ -13,6 +13,6 @@
 [{"text": " ", "fg": "default", "bg": "default", "bold": false}],
 [{"text": " ", "fg": "default", "bg": "default", "bold": false}],
 [{"text": " ", "fg": "default", "bg": "default", "bold": false}],
-[{"text": " ", "fg": "default", "bg": "default", "bold": false}],
-[{"text": " ", "fg": "default", "bg": "default", "bold": false}, {"text": "Enter to start here", "fg": "rgb:#999999", "bg": "default", "bold": false}, {"text": " · ", "fg": "rgb:#505050", "bg": "default", "bold": false}, {"text": "Esc to cancel", "fg": "rgb:#999999", "bg": "default", "bold": false}, {"text": " · ", "fg": "rgb:#505050", "bg": "default", "bold": false}, {"text": "Ctrl+n t", "fg": "rgb:#999999", "bg": "default", "bold": false}, {"text": "…", "fg": "idx:240", "bg": "default", "bold": false}]
+[{"text": " ", "fg": "default", "bg": "default", "bold": false}, {"text": "Enter to start here", "fg": "rgb:#999999", "bg": "default", "bold": false}, {"text": " · ", "fg": "rgb:#505050", "bg": "default", "bold": false}, {"text": "Esc to clear search", "fg": "rgb:#999999", "bg": "default", "bold": false}],
+[{"text": " ", "fg": "default", "bg": "default", "bold": false}, {"text": "Ctrl+n to add a folder", "fg": "rgb:#999999", "bg": "default", "bold": false}, {"text": " · ", "fg": "rgb:#505050", "bg": "default", "bold": false}, {"text": "Ctrl+o to open a fold", "fg": "rgb:#999999", "bg": "default", "bold": false}, {"text": "…", "fg": "idx:240", "bg": "default", "bold": false}]
 ]

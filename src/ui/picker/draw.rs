@@ -15,10 +15,16 @@ use crate::ui::words::{
 
 /// The cells a session's age takes.
 const AGE_WIDTH: usize = 4;
-/// The cells a session's cost takes.
-const SPEND_WIDTH: usize = 8;
+/// The cells a session's cost takes: `$123.45`.
+const SPEND_WIDTH: usize = 7;
+/// Parts a row's columns, as the statistics part their figures.
+const DOT: &str = " · ";
 /// Marks the last line on show when the list goes on below it.
-const MORE: char = '▼';
+const MORE: char = '↓';
+/// Marks the first line on show when the list was scrolled past lines above it.
+const LESS: char = '↑';
+/// Marks a list of one line with rows above and below it.
+const BOTH: char = '↕';
 /// The ground of the tab on show.
 const TAB_GROUND: Color = Color::Indexed(237);
 /// The words an excerpt matched: bold yellow, never read as Claude's orange.
@@ -81,15 +87,19 @@ fn session_line(folder: &Folder, index: usize, end: bool, now: f64, width: usize
         "├ ".to_owned()
     };
     let mut line = styled(&[("     ", INK), (&branch, FAINT)]);
-    let tail = ljust(&words::age(session.last, now), AGE_WIDTH)
-        + &rjust(&words::money(session.cost), SPEND_WIDTH);
-    let title = width.saturating_sub(cell_len(&line) + width_of(&tail) + 1);
+    let money = words::money(session.cost);
+    let cost = if money.is_empty() { "–" } else { &money };
+    let title = width.saturating_sub(cell_len(&line) + 2 * width_of(DOT) + AGE_WIDTH + SPEND_WIDTH);
+    let title = ljust(&words::fit(&session.title, title), title);
+    push(&mut line, title, INK);
+    push(&mut line, DOT, FAINT);
     push(
         &mut line,
-        ljust(&words::fit(&session.title, title), title + 1),
-        INK,
+        rjust(&words::age(session.last, now), AGE_WIDTH),
+        SOFT,
     );
-    push(&mut line, tail, SOFT);
+    push(&mut line, DOT, FAINT);
+    push(&mut line, rjust(cost, SPEND_WIDTH), SOFT);
     line
 }
 
@@ -102,13 +112,14 @@ fn source_style(source: Source) -> Style {
     }
 }
 
-/// The line over the tab row when the sessions found are close matches only.
-fn close_line() -> Line<'static> {
-    styled(&[("   No exact match · close matches", INACTIVE)])
+/// A line saying something of the list as a whole, in grey: that the sessions found are close
+/// matches only, that nothing matches, or that no folder is listed yet.
+fn note_line(text: &str) -> Line<'static> {
+    styled(&[(&format!("   {text}"), INACTIVE)])
 }
 
-/// The tabs over the sessions found, `All 5 · Title 2 · You 3 · Claude 4`, each source's name
-/// in its colour and `Tab ⇥` against the right edge when it fits. The tab on show is bold on a
+/// The tabs over the sessions found, `All 5 · Title 2 · Prompts 3 · Replies 4`, each source's
+/// name in its colour and `Tab` against the right edge when it fits. The tab on show is bold on a
 /// grey ground; one with no session is faint. While Claude's replies are not indexed yet, their
 /// tab says so in place of its count.
 fn tab_line(picker: &Picker, width: usize) -> Line<'static> {
@@ -118,8 +129,8 @@ fn tab_line(picker: &Picker, width: usize) -> Line<'static> {
     let tabs = [
         (None, "All"),
         (Some(Source::Title), "Title"),
-        (Some(Source::You), "You"),
-        (Some(Source::Claude), "Claude"),
+        (Some(Source::You), "Prompts"),
+        (Some(Source::Claude), "Replies"),
     ];
     for (n, (tab, name)) in tabs.into_iter().enumerate() {
         if n > 0 {
@@ -144,7 +155,7 @@ fn tab_line(picker: &Picker, width: usize) -> Line<'static> {
         push(&mut line, name, name_style);
         push(&mut line, format!(" {what} "), count_style);
     }
-    let hint = "Tab ⇥";
+    let hint = "Tab";
     if cell_len(&line) + 2 + width_of(hint) <= width {
         let gap = width - cell_len(&line) - width_of(hint);
         push(&mut line, " ".repeat(gap), INK);
@@ -223,35 +234,9 @@ fn hit_lines(
     } else {
         "  ".to_owned()
     };
-    let mut line = styled(&[(&lead, FAINT), (mark, mark_style)]);
-    let folder_cells = folder_width(width);
-    let title_cells = width.saturating_sub(4 + 2 + folder_cells + 2 + AGE_WIDTH + 1);
-    let title = words::fit(&session.title, title_cells);
+    let lead = styled(&[(&lead, FAINT), (mark, mark_style)]);
     let marks = search::title_marks(session, &picker.query, close);
-    push_marked(&mut line, &title, &marks, INK, HIGHLIGHT);
-    push(
-        &mut line,
-        " ".repeat(title_cells + 2 - width_of(&title)),
-        INK,
-    );
-    let folder = words::fit(&session.name, folder_cells);
-    let folder_style = if session.gone {
-        FAINT.add_modifier(Modifier::CROSSED_OUT)
-    } else {
-        FAINT
-    };
-    push(&mut line, folder.clone(), folder_style);
-    push(
-        &mut line,
-        " ".repeat(folder_cells + 2 - width_of(&folder)),
-        INK,
-    );
-    push(
-        &mut line,
-        rjust(&words::age(session.last, now), AGE_WIDTH),
-        SOFT,
-    );
-    vec![line]
+    vec![columns_line(lead, session, &marks, now, width)]
 }
 
 /// The lines of text the detail box holds in a list of `room` lines.
@@ -378,8 +363,8 @@ fn detail_lines(
     let inner = width.saturating_sub(4);
     let name = match source {
         Source::Title => "Title",
-        Source::You => "Your prompts",
-        Source::Claude => "Claude's replies",
+        Source::You => "Prompts",
+        Source::Claude => "Replies",
     };
     let mut top = styled(&[
         ("╭─ ", RULE),
@@ -457,57 +442,17 @@ fn detail_lines(
     out
 }
 
-/// A session of any folder on one line: `lead`, its title, its folder's name in grey with
-/// `note` after it, then `tail` in grey against the right edge. A narrow line cuts the title
-/// first: the folder's name, short as a rule, takes up to half the room, as it tells where the
-/// session resumes, which the title alone does not.
-///
-/// # Arguments
-/// * `lead`: what comes before the title.
-/// * `session`: the session.
-/// * `note`: what follows the folder's name, as ` (deleted)`; never cut.
-/// * `tail`: what ends the line, as its age.
-/// * `width`: columns available.
-fn any_folder_line(
-    lead: Line<'static>,
-    session: &Searchable,
-    note: &str,
-    tail: String,
-    width: usize,
-) -> Line<'static> {
-    let mut line = lead;
-    // The lead, the two spaces after the title and one before the tail
-    let room = width.saturating_sub(cell_len(&line) + 2 + 1 + width_of(&tail));
-    let name = words::fit(&session.name, room / 2);
-    let title = words::fit(
-        &session.title,
-        room.saturating_sub(width_of(&name) + width_of(note)),
-    );
-    push(&mut line, title, INK);
-    push(&mut line, "  ", INK);
-    push(&mut line, format!("{name}{note}"), INACTIVE);
-    let gap = width.saturating_sub(cell_len(&line) + width_of(&tail));
-    push(&mut line, " ".repeat(gap), INK);
-    push(&mut line, tail, SOFT);
-    line
-}
-
-/// The recent entry: a grey arrow, a clock in Claude's orange, its name in bold and a grey
-/// hint, as the entries to the disk are drawn.
+/// The recent entry: a grey arrow and its name in bold, as a folder's first line starts.
 fn recent_entry_line(open: bool, width: usize) -> Line<'static> {
     let arrow = if open { " ▾ " } else { " ▸ " };
-    let line = styled(&[
-        (arrow, SOFT),
-        ("◷ ", CLAUDE),
-        ("Recent sessions…", STRONG),
-        ("  any folder", INACTIVE),
-    ]);
+    let line = styled(&[(arrow, SOFT), ("Recent sessions", STRONG)]);
     cut(line, width)
 }
 
 /// One of the latest sessions under the recent entry: a branch, its title, its folder's name in
-/// grey and its age, laid out as [`any_folder_line`] does. The last on show, with more listed
-/// below, starts with the mark that more lie below, as a folder's sessions do.
+/// a dim column and its age against the right edge, the columns those of a session found. The
+/// last on show, with more listed below, starts with the mark that more lie below, as a
+/// folder's sessions do.
 ///
 /// # Arguments
 /// * `session`: the session.
@@ -529,9 +474,44 @@ fn recent_line(
     } else {
         "├ ".to_owned()
     };
-    let tail = ljust(&words::age(session.last, now), AGE_WIDTH);
     let lead = styled(&[("     ", INK), (&branch, FAINT)]);
-    any_folder_line(lead, session, "", tail, width)
+    columns_line(lead, session, &[], now, width)
+}
+
+/// A session of any folder on one line after `lead`: its title, the chars in the char ranges
+/// `marks` highlighted, its folder's name in a dim column, struck through when the folder is
+/// gone, and its age against the right edge. The folder's column starts at the same cell
+/// whatever the lead, so the sessions found and the recent ones line up.
+fn columns_line(
+    lead: Line<'static>,
+    session: &Searchable,
+    marks: &[(usize, usize)],
+    now: f64,
+    width: usize,
+) -> Line<'static> {
+    let mut line = lead;
+    let folder_cells = folder_width(width);
+    let dots = 2 * width_of(DOT);
+    let title_cells = width.saturating_sub(cell_len(&line) + dots + folder_cells + AGE_WIDTH);
+    let title = words::fit(&session.title, title_cells);
+    push_marked(&mut line, &title, marks, INK, HIGHLIGHT);
+    push(&mut line, " ".repeat(title_cells - width_of(&title)), INK);
+    push(&mut line, DOT, FAINT);
+    let folder = words::fit(&session.name, folder_cells);
+    let folder_style = if session.gone {
+        FAINT.add_modifier(Modifier::CROSSED_OUT)
+    } else {
+        FAINT
+    };
+    push(&mut line, folder.clone(), folder_style);
+    push(&mut line, " ".repeat(folder_cells - width_of(&folder)), INK);
+    push(&mut line, DOT, FAINT);
+    push(
+        &mut line,
+        rjust(&words::age(session.last, now), AGE_WIDTH),
+        SOFT,
+    );
+    line
 }
 
 /// Cuts a line longer than `width` with a grey ellipsis.
@@ -603,7 +583,7 @@ fn dir_line(branch: &str, label: &str, hits: &[usize], width: usize) -> Line<'st
 
 /// A folder to create, then start a session in, `label` its path from home.
 fn create_line(label: &str, width: usize) -> Line<'static> {
-    let text = format!("create {label} and start");
+    let text = format!("Create {label} and start");
     cut(styled(&[("   + ", GREEN), (&text, INK)]), width)
 }
 
@@ -623,18 +603,19 @@ fn heads(row: &Row) -> bool {
 
 /// Every row's lines, with a rule under the entries and between folders, the tab row over the
 /// sessions found, with a line over it when they are close matches only, and the row each
-/// line belongs to. With `nothing` set, a last line says nothing matches.
+/// line belongs to. With `note` set, a last line says it: that nothing matches, or that no
+/// folder is listed yet.
 ///
 /// # Arguments
 /// * `shown`: the rows from [`Picker::shown`].
 /// * `picker`: the list: its folders, open folders and the sessions searched.
-/// * `nothing`: whether to say nothing matches.
+/// * `note`: what the last line says, if any.
 /// * `now`: current time as a Unix timestamp.
 /// * `width`: columns available.
 fn row_lines(
     shown: &[Row],
     picker: &Picker,
-    nothing: bool,
+    note: Option<&str>,
     now: f64,
     width: usize,
 ) -> (Vec<Line<'static>>, Vec<Option<usize>>) {
@@ -650,7 +631,7 @@ fn row_lines(
         let is_hit = |r: &Row| matches!(r, Row::Hit { .. });
         if is_hit(row) && (i == 0 || !is_hit(&shown[i - 1])) {
             if picker.found_all().close {
-                lines.push(close_line());
+                lines.push(note_line("No exact match · close matches"));
                 owners.push(None);
             }
             lines.push(tab_line(picker, width));
@@ -669,7 +650,7 @@ fn row_lines(
                 vec![session.map_or_else(Line::default, line)]
             }
             Row::Path { path } => {
-                let open = words::fit(&format!("open {path}"), width.saturating_sub(5));
+                let open = words::fit(&format!("Open {path}"), width.saturating_sub(5));
                 vec![styled(&[("   + ", GREEN), (&open, INK)])]
             }
             Row::Root { root, hint } => vec![root_line(*root, hint, width)],
@@ -699,28 +680,21 @@ fn row_lines(
         owners.extend(std::iter::repeat_n(Some(i), drawn.len()));
         lines.extend(drawn);
     }
-    if nothing {
+    if let Some(note) = note {
         if !lines.is_empty() {
             lines.push(rule(width));
             owners.push(None);
         }
-        lines.push(styled(&[("   nothing matches", FAINT)]));
+        lines.push(note_line(note));
         owners.push(None);
     }
     (lines, owners)
 }
 
-/// Drops a line's first character, keeping the styles of the rest.
-fn drop_first(line: &mut Line<'static>) {
-    if let Some(span) = line.spans.iter_mut().find(|s| !s.content.is_empty()) {
-        let mut chars = span.content.chars();
-        chars.next();
-        span.content = chars.as_str().to_owned().into();
-    }
-}
-
 /// The rows around the selected one, in `room` lines at most, after a gutter column that holds
 /// a lavender pointer on the selected row's first line; the selected row's text is lavender too.
+/// Elsewhere the gutter marks the first line on show with `↑` when lines above it were scrolled
+/// past, and the last with `↓` when more lie below it.
 ///
 /// # Arguments
 /// * `picker`: the list: its folders, selected row, open folders and search.
@@ -773,8 +747,15 @@ fn list_body(
         Row::Dir { root, .. } => picker.searched(*root).is_some(),
         _ => true,
     });
+    let note = if typed && !found {
+        Some("Nothing matches")
+    } else if !typed && picker.folders.is_empty() {
+        Some("No folders yet")
+    } else {
+        None
+    };
     // The gutter takes a column of the width
-    let (lines, owners) = row_lines(shown, picker, typed && !found, now, width.saturating_sub(1));
+    let (lines, owners) = row_lines(shown, picker, note, now, width.saturating_sub(1));
     let total = lines.len();
     let picked: Vec<usize> = owners
         .iter()
@@ -814,13 +795,21 @@ fn list_body(
     let end = total.min(top + room);
     let mut out = Vec::with_capacity(end.saturating_sub(top));
     for (n, mut line) in lines.into_iter().enumerate().take(end).skip(top) {
-        // A session line's branch already marks its folder's own more below
-        let sixth = || line.spans.iter().flat_map(|s| s.content.chars()).nth(5);
-        if n + 1 == end && end < total && sixth() != Some(MORE) {
-            // Its first column is always blank: room for the mark that more lies below
-            drop_first(&mut line);
-            line.spans.insert(0, Span::styled(MORE.to_string(), FAINT));
-        }
+        // A session's branch, or a session found's lead, already marks its own more below
+        let marked = || {
+            let mut chars = line.spans.iter().flat_map(|s| s.content.chars());
+            let lead = chars.next();
+            lead == Some(MORE) || chars.nth(4) == Some(MORE)
+        };
+        let less = n == top && top > 0;
+        let more = n + 1 == end && end < total && !marked();
+        let mark = match (less, more) {
+            // A list of one line, with rows above and below
+            (true, true) => Some(BOTH),
+            (true, false) => Some(LESS),
+            (false, true) => Some(MORE),
+            (false, false) => None,
+        };
         // Claude Code's menus: the text in lavender, no bar; grey parts stay grey
         if picked.contains(&n) {
             for span in &mut line.spans {
@@ -830,10 +819,12 @@ fn list_body(
                 }
             }
         }
-        let gutter = if picked.first() == Some(&n) {
-            Span::styled("❯", PERMISSION.add_modifier(Modifier::BOLD))
-        } else {
-            Span::raw(" ")
+        let gutter = match mark {
+            _ if picked.first() == Some(&n) => {
+                Span::styled("❯", PERMISSION.add_modifier(Modifier::BOLD))
+            }
+            Some(mark) => Span::styled(mark.to_string(), FAINT),
+            None => Span::raw(" "),
         };
         line.spans.insert(0, gutter);
         out.push(line);
@@ -877,6 +868,12 @@ pub fn search_box(
     // border take the rest
     let room = inner.saturating_sub(4 + width_of(cursor));
     if query.is_empty() {
+        // A space parts the cursor from the placeholder
+        let (cursor, room) = if focused {
+            (format!("{cursor} "), room.saturating_sub(1))
+        } else {
+            (String::new(), room)
+        };
         push(&mut middle, cursor, CLAUDE);
         push(&mut middle, words::fit(placeholder, room), INACTIVE);
     } else {
@@ -927,16 +924,16 @@ pub fn entry_hints(
     let opened = |root| picker.open.contains(&root);
     let recent = (
         keys[2],
-        does(picker.recent_open, "recent sessions", "close recent"),
+        does(picker.recent_open, "show recent", "hide recent"),
     );
     let mut out = vec![
         (
             keys[0],
-            does(opened(Root::New), "new folder", "close new folder"),
+            does(opened(Root::New), "add a folder", "close New folder"),
         ),
         (
             keys[1],
-            does(opened(Root::Open), "open folder", "close open folder"),
+            does(opened(Root::Open), "open a folder", "close Open folder"),
         ),
     ];
     if row.is_some_and(Row::is_recent) {
@@ -960,7 +957,7 @@ pub fn hints(row: Option<&Row>, picker: &Picker) -> Vec<(&'static str, &'static 
             Row::Root { .. } => vec![(if left { "Enter/←" } else { "Enter" }, "close")],
             Row::Dir {
                 root: Root::New, ..
-            } if left => vec![("Enter", "pick as parent"), ("←", "back")],
+            } if left => vec![("Enter", "pick as parent"), ("←", "go back")],
             Row::Dir {
                 root: Root::New, ..
             } => vec![("Enter", "pick as parent")],
@@ -970,14 +967,14 @@ pub fn hints(row: Option<&Row>, picker: &Picker) -> Vec<(&'static str, &'static 
                 keys
             }
             Row::Dir { .. } => vec![("Enter", "start here"), ("→", "open")],
-            Row::Create { .. } => vec![("Enter", "create & start")],
+            Row::Create { .. } => vec![("Enter", "create and start")],
             Row::Folder { path, .. } if picker.expanded.contains(path) => {
-                vec![("Enter", "new session"), ("←", "close")]
+                vec![("Enter", "start a session"), ("←", "hide sessions")]
             }
-            Row::Folder { .. } => vec![("Enter", "new session"), ("→", "sessions")],
-            Row::RecentEntry if picker.recent_open => vec![("Enter/←", "close")],
-            Row::RecentEntry => vec![("Enter/→", "open")],
-            Row::Recent { .. } => vec![("Enter", "resume"), ("←", "close")],
+            Row::Folder { .. } => vec![("Enter", "start a session"), ("→", "show sessions")],
+            Row::RecentEntry if picker.recent_open => vec![("Enter/←", "hide sessions")],
+            Row::RecentEntry => vec![("Enter/→", "show sessions")],
+            Row::Recent { .. } => vec![("Enter", "resume"), ("←", "hide sessions")],
             Row::Session { .. } | Row::Hit { .. } => vec![("Enter", "resume")],
             Row::Path { .. } => vec![("Enter", "start here")],
         },
@@ -991,42 +988,89 @@ pub fn hints(row: Option<&Row>, picker: &Picker) -> Vec<(&'static str, &'static 
 ///
 /// A line too long for `width` is cut with an ellipsis.
 pub fn hints_line(keys: &[(&str, &str)], width: usize) -> Line<'static> {
-    let mut line = Line::from(Span::raw(" "));
-    for (i, (key, does)) in keys.iter().enumerate() {
-        if i > 0 {
-            push(&mut line, " · ", SUBTLE);
-        }
-        push(&mut line, format!("{key} to {does}"), INACTIVE);
-    }
-    cut(line, width)
+    let mut lines = hints_lines(keys, width, 1);
+    lines.pop().unwrap_or_default()
 }
 
+/// [`hints_line`] over up to `most` lines: a hint that does not fit on a line starts the next,
+/// and the last line is cut with an ellipsis.
+pub fn hints_lines(keys: &[(&str, &str)], width: usize, most: usize) -> Vec<Line<'static>> {
+    let mut lines = vec![Line::from(Span::raw(" "))];
+    for (key, does) in keys {
+        let hint = format!("{key} to {does}");
+        let line = lines.last_mut().expect("one line at least");
+        let first = cell_len(line) == 1;
+        let fits = cell_len(line) + 3 + width_of(&hint) <= width;
+        if !first && !fits && lines.len() < most {
+            lines.push(Line::from(Span::raw(" ")));
+        } else if !first {
+            push(lines.last_mut().expect("one line at least"), " · ", SUBTLE);
+        }
+        push(lines.last_mut().expect("one line at least"), hint, INACTIVE);
+    }
+    lines.into_iter().map(|line| cut(line, width)).collect()
+}
+
+/// The lines the Alt+n panel's keys take at its foot.
+const PANEL_KEYS: usize = 2;
+
 /// The Alt+n panel as `height` lines of `width` columns: the search box, a blank line, the list
-/// and what the keys do: on the selected row, Esc, then the entries' keys.
-pub fn screen(picker: &mut Picker, now: f64, width: u16, height: u16) -> Vec<Line<'static>> {
+/// and what the keys do: on the selected row, Esc, `/` out of a search, then the entries' keys,
+/// over two lines.
+///
+/// # Arguments
+/// * `picker`: the folder list and what the user did in it.
+/// * `searching`: whether characters type into the search, so the entries take Ctrl+n, Ctrl+o
+///   and Ctrl+r rather than `n`, `o` and `r`.
+/// * `now`: current time as a Unix timestamp.
+/// * `width`, `height`: the panel's size.
+pub fn screen(
+    picker: &mut Picker,
+    searching: bool,
+    now: f64,
+    width: u16,
+    height: u16,
+) -> Vec<Line<'static>> {
     let height = usize::from(height);
     // A cell to spare on the right, as the landing page leaves
     let width = usize::from(width).saturating_sub(1);
-    let room = height.saturating_sub(6);
+    let room = height.saturating_sub(5 + PANEL_KEYS);
     picker.fit_found(room);
     let shown = picker.shown();
-    let mut lines = search_box(
-        &picker.query,
-        placeholder(picker),
-        true,
-        picker.cursor_lit,
-        width,
-    );
+    // Out of a search, the box tells how to start one
+    let hint = if searching {
+        placeholder(picker)
+    } else {
+        "/ to search"
+    };
+    let mut lines = search_box(&picker.query, hint, searching, picker.cursor_lit, width);
     lines.push(Line::default());
     lines.extend(list_lines(picker, &shown, now, room, width));
-    while lines.len() < height.saturating_sub(1) {
-        lines.push(Line::default());
-    }
-    // The entries' keys last: a line too long loses them first
+    // The entries' keys last: a footer too long loses them first
     let row = shown.get(picker.cursor);
     let mut keys = hints(row, picker);
-    keys.extend(entry_hints(ENTRY_KEYS, row, picker));
-    lines.push(hints_line(&keys, width));
+    let entries = if searching {
+        ENTRY_KEYS
+    } else {
+        keys.push(("/", "search"));
+        ["n", "o", "r"]
+    };
+    keys.extend(entry_hints(entries, row, picker));
+    // Esc here ends the search, or clears text left from one, before it closes the panel
+    if searching || !picker.query.is_empty() {
+        for key in &mut keys {
+            if key.0 == "Esc" {
+                *key = ("Esc", "clear search");
+            }
+        }
+    }
+    let foot = hints_lines(&keys, width, PANEL_KEYS);
+    // On the last lines, whether the keys take one or two
+    lines.resize(
+        height.saturating_sub(foot.len()).max(lines.len()),
+        Line::default(),
+    );
+    lines.extend(foot);
     lines
         .into_iter()
         .map(|line| {
@@ -1049,8 +1093,9 @@ mod tests {
 
     use crate::ui::line::{cell_len, cells, width_of};
     use crate::ui::picker::draw::{
-        dir_line, entry_hints, hints, hints_line, hit_lines, list_lines, placeholder, recent_line,
-        screen, search_box, session_line, tab_line, wrap, ENTRY_KEYS, HIGHLIGHT, TAB_GROUND,
+        dir_line, entry_hints, folder_lines, hints, hints_line, hit_lines, list_lines, placeholder,
+        recent_line, screen, search_box, session_line, tab_line, wrap, DOT, ENTRY_KEYS, HIGHLIGHT,
+        SPEND_WIDTH, TAB_GROUND,
     };
     use crate::ui::picker::tests::{
         creates, hit_id, home_picker, label, linkedin_picker, list, no_dirs, open_documents,
@@ -1058,7 +1103,9 @@ mod tests {
     };
     use crate::ui::picker::{Folder, Key, Picker, Root, Row, WIDTH};
     use crate::ui::search::{Hit, Source};
-    use crate::ui::words::{BLUE, CLAUDE, GREEN, INACTIVE, INK, PERMISSION, SOFT, SUBTLE, WARNING};
+    use crate::ui::words::{
+        BLUE, CLAUDE, FAINT, GREEN, INACTIVE, INK, PERMISSION, SOFT, SUBTLE, WARNING,
+    };
 
     fn plain(line: &Line) -> String {
         let text: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
@@ -1105,7 +1152,7 @@ mod tests {
     fn screen_draws_two_lines_per_folder_and_the_open_sessions() {
         let mut p = picker(false);
         p.expanded = set(&["/w/api"]);
-        let lines = screen(&mut p, NOW, WIDTH as u16 + 1, 19);
+        let lines = screen(&mut p, true, NOW, WIDTH as u16 + 1, 19);
         assert_eq!(lines.len(), 19);
         let text: Vec<String> = lines.iter().map(plain).collect();
         for t in &text {
@@ -1113,7 +1160,7 @@ mod tests {
         }
         // The search box, then a blank line, then the list in a gutter for the pointer
         assert!(text[0].starts_with('╭') && text[2].starts_with('╰'));
-        assert!(text[1].starts_with("│ ❯ _Search"), "{}", text[1]);
+        assert!(text[1].starts_with("│ ❯ _ Search"), "{}", text[1]);
         assert_eq!(text[3], "");
         // The closed entries are not listed: the history comes first
         assert!(text[4].starts_with("❯ ▾ api") && text[4].ends_with("1m ago"));
@@ -1121,13 +1168,46 @@ mod tests {
         assert!(text[6].starts_with("      ├ task 0") && text[6].ends_with("$1.50"));
         assert!(text[8].starts_with("      ├ task 2") && text[8].contains("2h"));
         // More sessions scroll into view below: a mark, no closing branch yet
-        assert!(text[10].starts_with("      ▼ task 4"), "{}", text[10]);
+        assert!(text[10].starts_with("      ↓ task 4"), "{}", text[10]);
         assert_eq!(text[11].trim(), "─".repeat(WIDTH - 2));
         // No spend this week: no spend part
         assert!(text[12].starts_with("  ▸ web"));
         assert_eq!(text[13], "    1 session");
-        // The hints of the open folder, cut at this narrow width
-        assert_eq!(text[18], " Enter to new session · ← to close · Esc to can…");
+        // The hints of the open folder over two lines, the second cut at this narrow width
+        assert_eq!(text[17], " Enter to start a session · ← to hide sessions");
+        assert_eq!(text[18], " Esc to clear search · Ctrl+n to add a folder ·…");
+    }
+
+    #[test]
+    fn rows_end_their_ages_at_the_same_right_edge() {
+        let mut p = picker(false);
+        p.indexing = false;
+        p.folders[0].sessions[1].last = NOW - 720.0;
+        p.expanded = set(&["/w/api"]);
+        let folder = &p.folders[0];
+        let head = plain(&folder_lines(folder, &p.expanded, NOW, WIDTH)[0]);
+        assert!(head.ends_with("ago") && width_of(&head) == WIDTH, "{head}");
+        // A folder's sessions right-justify their age, with no "ago", before the cost
+        let before_cost = |line: &Line| -> String {
+            let text: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
+            let chars: Vec<char> = text.chars().collect();
+            chars[..chars.len() - SPEND_WIDTH - width_of(DOT) + 2]
+                .iter()
+                .collect()
+        };
+        let one = before_cost(&session_line(folder, 0, false, NOW, WIDTH));
+        let twelve = before_cost(&session_line(folder, 1, false, NOW, WIDTH));
+        assert!(
+            one.ends_with(" 1m ·") && twelve.ends_with(" 12m ·"),
+            "{one} / {twelve}"
+        );
+        assert!(!one.contains("ago"), "{one}");
+        // A session found and a recent one end where the folder's line does
+        let session = searchable("a", "short", "/w/api", 60.0, &[]);
+        let hit = hit_lines(&session, &by_title(0), &p, false, NOW, WIDTH);
+        assert_eq!(cell_len(&hit[0]), WIDTH, "{}", plain(&hit[0]));
+        let recent = recent_line(&session, false, false, NOW, WIDTH);
+        assert_eq!(cell_len(&recent), WIDTH, "{}", plain(&recent));
     }
 
     #[test]
@@ -1150,11 +1230,38 @@ mod tests {
             .collect();
         assert_eq!(lines.len(), 8);
         assert!(lines.iter().any(|x| x.contains(" f25")));
-        assert_eq!(lines[7], " ▼  1 session");
+        // The gutter marks more below and lines scrolled past above
+        assert_eq!(lines[7], "↓   1 session");
+        assert!(lines[0].starts_with('↑'), "{lines:?}");
         assert!(!lines.iter().any(|x| x.contains(" f0")));
+        let mark = &list_lines(&list(&many, 25, &none), &shown, NOW, 8, WIDTH)[7].spans[0];
+        assert_eq!((mark.content.as_ref(), mark.style), ("↓", FAINT));
         // At the bottom of the list nothing more lies below
         let end = list_lines(&list(&many, 29, &none), &shown, NOW, 8, WIDTH);
         assert_eq!(plain(&end[7]), "    1 session");
+        assert!(plain(&end[0]).starts_with('↑'));
+        // At the top, nothing lies above; the pointer keeps its place in the gutter
+        let top = list_lines(&list(&many, 0, &none), &shown, NOW, 8, WIDTH);
+        assert!(plain(&top[0]).starts_with("❯ ▸ f0"), "{top:?}");
+        assert!(plain(&top[7]).starts_with('↓'), "{top:?}");
+        // One line of room keeps the selected row, its pointer in the gutter
+        let one = list_lines(&list(&many, 25, &none), &shown, NOW, 1, WIDTH);
+        assert_eq!(one.len(), 1);
+        assert!(plain(&one[0]).starts_with("❯ ▸ f25"), "{one:?}");
+    }
+
+    #[test]
+    fn the_panel_says_esc_clears_a_search_before_it_closes() {
+        let mut p = picker(false);
+        let lines = screen(&mut p, false, NOW, 120, 20);
+        assert!(plain(lines.last().unwrap()).contains("Esc to cancel"));
+        p.query = "ap".into();
+        let lines = screen(&mut p, false, NOW, 120, 20);
+        let foot = plain(lines.last().unwrap());
+        assert!(foot.contains("Esc to clear search"), "{foot}");
+        p.query.clear();
+        let lines = screen(&mut p, true, NOW, 120, 20);
+        assert!(plain(lines.last().unwrap()).contains("Esc to clear search"));
     }
 
     #[test]
@@ -1186,16 +1293,21 @@ mod tests {
         let mut p = list(&[], 0, &set(&[]));
         p.query = "zz".into();
         let lines = list_lines(&p, &[], NOW, 8, WIDTH);
-        assert_eq!(plain(&lines[0]), "    nothing matches");
+        assert_eq!(plain(&lines[0]), "    Nothing matches");
+        let note = lines[0]
+            .spans
+            .iter()
+            .find(|s| s.content.contains("Nothing"));
+        assert_eq!(note.unwrap().style, INACTIVE);
     }
 
     #[test]
     fn nothing_matches_shows_only_once_something_is_typed() {
         let mut p = Picker::new(Box::new(no_dirs));
         let says = |p: &mut Picker| {
-            screen(p, NOW, WIDTH as u16 + 1, 19)
+            screen(p, true, NOW, WIDTH as u16 + 1, 19)
                 .iter()
-                .any(|l| plain(l).contains("nothing matches"))
+                .any(|l| plain(l).contains("Nothing matches"))
         };
         assert!(!says(&mut p));
         p.query = " ".into();
@@ -1204,11 +1316,33 @@ mod tests {
         assert!(says(&mut p));
     }
 
+    #[test]
+    fn an_empty_list_says_no_folder_is_listed_yet() {
+        let mut p = Picker::new(Box::new(no_dirs));
+        let text: Vec<String> = screen(&mut p, true, NOW, WIDTH as u16 + 1, 19)
+            .iter()
+            .map(plain)
+            .collect();
+        // As the line saying the matches are close: grey, under the cursor's gutter
+        assert_eq!(text[4], "    No folders yet");
+        let shown = p.shown();
+        let lines = list_lines(&p, &shown, NOW, 8, WIDTH);
+        assert!(lines[0]
+            .spans
+            .iter()
+            .all(|s| s.content.trim().is_empty() || s.style == INACTIVE));
+        // Typed text that matches nothing says so instead
+        p.query = "zz".into();
+        let shown = p.shown();
+        let lines = list_lines(&p, &shown, NOW, 8, WIDTH);
+        assert_eq!(plain(&lines[0]), "    Nothing matches");
+    }
+
     /// Whether the panel says nothing matches.
     fn says_nothing_matches(p: &mut Picker) -> bool {
-        screen(p, NOW, WIDTH as u16 + 1, 40)
+        screen(p, true, NOW, WIDTH as u16 + 1, 40)
             .iter()
-            .any(|l| plain(l).contains("nothing matches"))
+            .any(|l| plain(l).contains("Nothing matches"))
     }
 
     #[test]
@@ -1326,9 +1460,9 @@ mod tests {
         let create = lines
             .iter()
             .map(plain)
-            .find(|l| l.contains("create"))
+            .find(|l| l.contains("Create"))
             .unwrap();
-        assert_eq!(create, "❯   + create ~/Documents/Meu-Projeto and start");
+        assert_eq!(create, "❯   + Create ~/Documents/Meu-Projeto and start");
     }
 
     #[test]
@@ -1342,7 +1476,7 @@ mod tests {
             text[0]
         );
         assert!(
-            text[1].starts_with("│ ❯ _Search folders and sessions…"),
+            text[1].starts_with("│ ❯ _ Search folders and sessions…"),
             "{}",
             text[1]
         );
@@ -1355,6 +1489,11 @@ mod tests {
         assert!(lines.iter().all(|l| cell_len(l) == WIDTH));
         assert_eq!(lines[0].spans[0].style, SOFT);
         assert_eq!(lines[1].spans[1].style, CLAUDE);
+        // Dark in its blink, the cursor keeps its cell before the placeholder
+        assert!(plain(&search_box("", "x", true, false, WIDTH)[1]).starts_with("│ ❯   x "));
+        // A placeholder too long keeps the space before the right border
+        let narrow = search_box("", "Search folders and sessions…", true, true, 20);
+        assert_eq!(plain(&narrow[1]), "│ ❯ _ Search fold… │");
         // Not focused: no cursor; typed text replaces the placeholder
         assert!(plain(&search_box("", "x", false, true, WIDTH)[1]).starts_with("│ ❯ x "));
         assert!(plain(&search_box("ap", "x", true, true, WIDTH)[1]).starts_with("│ ❯ ap_ "));
@@ -1405,42 +1544,46 @@ mod tests {
         p.key(Key::Down);
         type_text(&mut p, "zz-new");
         assert!(matches!(p.selected(), Some(Row::Create { .. })));
-        assert!(joined(&mut p).contains("Enter to create & start"));
+        assert!(joined(&mut p).contains("Enter to create and start"));
         let (_t, mut p, _) = home_picker();
         p.key(Key::Entry(Root::New));
         p.key(Key::Down);
-        assert!(joined(&mut p).contains("Enter to pick as parent · ← to back"));
+        assert!(joined(&mut p).contains("Enter to pick as parent · ← to go back"));
     }
 
-    /// The panel's last line, `width` columns wide.
+    /// The panel's footer, `width` columns wide: its one or two lines, joined by a newline.
     fn panel_footer(p: &mut Picker, width: u16) -> String {
-        plain(screen(p, NOW, width, 20).last().unwrap())
+        let lines = screen(p, true, NOW, width, 20);
+        let foot: Vec<String> = lines[lines.len() - 2..].iter().map(plain).collect();
+        foot.join("\n").trim_start_matches('\n').to_owned()
     }
 
     #[test]
     fn the_panel_footer_ends_with_esc_then_the_entry_keys() {
-        // As wide as the Alt+n popup: a folder's keys and Esc whole, the entries' cut
+        // As wide as the Alt+n popup: the entries' keys go to a second line
         let mut p = picker(false);
         assert_eq!(
             panel_footer(&mut p, 75),
-            " Enter to new session · → to sessions · Esc to cancel · Ctrl+n to new fol…"
+            " Enter to start a session · → to show sessions · Esc to clear search\n \
+             Ctrl+n to add a folder · Ctrl+o to open a folder"
         );
         assert_eq!(
             panel_footer(&mut p, 120),
-            " Enter to new session · → to sessions · Esc to cancel · Ctrl+n to new folder · \
-             Ctrl+o to open folder"
+            " Enter to start a session · → to show sessions · Esc to clear search · Ctrl+n to \
+             add a folder · Ctrl+o to open a folder"
         );
         // On an entry and in its tree too
         let (_t, mut p, _) = home_picker();
         p.key(Key::Entry(Root::New));
         assert_eq!(
             panel_footer(&mut p, 120),
-            " Enter/← to close · Esc to cancel · Ctrl+n to close new folder · Ctrl+o to open \
-             folder"
+            " Enter/← to close · Esc to clear search · Ctrl+n to close New folder · Ctrl+o to \
+             open a folder"
         );
         p.key(Key::Down);
         assert!(panel_footer(&mut p, 120).ends_with(
-            "← to back · Esc to cancel · Ctrl+n to close new folder · Ctrl+o to open folder"
+            "← to go back · Esc to clear search · Ctrl+n to close New folder · Ctrl+o to open a \
+             folder"
         ));
     }
 
@@ -1450,17 +1593,18 @@ mod tests {
         p.key(Key::Entry(Root::New));
         assert_eq!(
             entry_hints(ENTRY_KEYS, None, &p),
-            [("Ctrl+n", "close new folder"), ("Ctrl+o", "open folder")]
+            [("Ctrl+n", "close New folder"), ("Ctrl+o", "open a folder")]
         );
         // On a history row too
         p.key(Key::Entry(Root::Open));
         p.cursor = p.shown().iter().position(|r| r.path() == "/w/api").unwrap();
-        assert!(panel_footer(&mut p, 160)
-            .ends_with("Esc to cancel · Ctrl+n to close new folder · Ctrl+o to close open folder"));
+        assert!(panel_footer(&mut p, 160).ends_with(
+            "Esc to clear search · Ctrl+n to close New folder · Ctrl+o to close Open folder"
+        ));
         p.key(Key::Entry(Root::New));
         assert_eq!(
             entry_hints(["n", "o", "r"], None, &p),
-            [("n", "new folder"), ("o", "close open folder")]
+            [("n", "add a folder"), ("o", "close Open folder")]
         );
     }
 
@@ -1486,7 +1630,7 @@ mod tests {
         }
         assert_eq!(
             hint_texts(&mut p),
-            ["Enter to pick as parent", "← to back", "Esc to cancel"]
+            ["Enter to pick as parent", "← to go back", "Esc to cancel"]
         );
         p.query = "x".into();
         assert_eq!(hint_texts(&mut p), ["Esc to cancel"]);
@@ -1520,10 +1664,10 @@ mod tests {
         let tabs = tabs.unwrap_or_else(|| panic!("{text:?}"));
         // Newest first, though the older one holds the word in its title
         assert!(text[tabs + 1].contains("● Banner options "), "{text:?}");
-        assert!(text[tabs + 1].contains("  cv "), "{text:?}");
+        assert!(text[tabs + 1].contains(" · cv "), "{text:?}");
         assert!(text[tabs + 2].contains("● Post on LinkedIn "), "{text:?}");
         // The selected one's prompt, in the box under the list
-        assert!(text[tabs + 4].contains("Your prompts"), "{text:?}");
+        assert!(text[tabs + 4].contains("╭─ Prompts ─"), "{text:?}");
         assert!(text[tabs + 5].contains("a linkedin banner"), "{text:?}");
         assert!(!text
             .iter()
@@ -1578,7 +1722,7 @@ mod tests {
         let text = plain(line);
         assert!(text.ends_with(" 2h"), "{text}");
         assert!(text.starts_with("  ● A very"), "{text}");
-        assert!(text.contains("…  a-folder"), "{text}");
+        assert!(text.contains("… · a-folder"), "{text}");
     }
 
     /// The picker searching five sessions for `adb`: 2 by title, 3 by the owner's prompts and 4
@@ -1604,19 +1748,19 @@ mod tests {
         let text = plain(&line);
         assert_eq!(cell_len(&line), 60, "{text}");
         assert!(
-            text.starts_with("   All 5 · Title 2 · You 3 · Claude 4 "),
+            text.starts_with("   All 5 · Title 2 · Prompts 3 · Replies 4 "),
             "{text}"
         );
-        assert!(text.ends_with("Tab ⇥"), "{text}");
+        assert!(text.ends_with(" Tab"), "{text}");
         let style_of = |name: &str| line.spans.iter().find(|s| s.content == name).unwrap().style;
         // All on show: bold on a grey ground; each source's name in its colour
         assert_eq!(style_of("All").bg, Some(TAB_GROUND));
         assert!(style_of("All").add_modifier.contains(Modifier::BOLD));
         assert_eq!(style_of("Title"), GREEN);
-        assert_eq!(style_of("You"), BLUE);
-        assert_eq!(style_of("Claude"), CLAUDE);
+        assert_eq!(style_of("Prompts"), BLUE);
+        assert_eq!(style_of("Replies"), CLAUDE);
         // Too narrow for the hint, the tabs keep their room
-        assert!(!plain(&tab_line(&p, 40)).contains("Tab"));
+        assert!(!plain(&tab_line(&p, 44)).contains("Tab"));
     }
 
     #[test]
@@ -1629,18 +1773,18 @@ mod tests {
         let line = tab_line(&p, 60);
         let style_of = |name: &str| line.spans.iter().find(|s| s.content == name).unwrap().style;
         assert_eq!(style_of("Title"), SUBTLE);
-        assert_eq!(style_of("Claude"), SUBTLE);
-        assert_eq!(style_of("You").fg, BLUE.fg);
-        assert_eq!(style_of("You").bg, Some(TAB_GROUND));
+        assert_eq!(style_of("Replies"), SUBTLE);
+        assert_eq!(style_of("Prompts").fg, BLUE.fg);
+        assert_eq!(style_of("Prompts").bg, Some(TAB_GROUND));
         assert_eq!(style_of("All"), INK);
     }
 
     #[test]
-    fn while_indexing_the_claude_tab_says_so() {
+    fn while_indexing_the_replies_tab_says_so() {
         let mut p = adb_picker();
         p.indexing = true;
         let text = plain(&tab_line(&p, 80));
-        assert!(text.contains("· Claude indexing… "), "{text}");
+        assert!(text.contains("· Replies indexing… "), "{text}");
     }
 
     /// The lines of the hit on the session `id` among those found.
@@ -1754,7 +1898,7 @@ mod tests {
             p.key(Key::Down);
         }
         let text = detail_text(&mut p, 18);
-        assert!(text[0].starts_with(" ╭─ Claude's replies ─"), "{text:#?}");
+        assert!(text[0].starts_with(" ╭─ Replies ─"), "{text:#?}");
         assert!(text[1].starts_with(" │ usb "), "{text:#?}");
         // A source's tab marks its rows in its own colour
         p.key(Key::Tab);
@@ -1809,7 +1953,7 @@ mod tests {
         assert_eq!(lines_of(&p, "y").len(), 1);
         // The title holds the words, but the prompts do too: the box shows them
         let text = detail_text(&mut p, 18);
-        assert!(text[0].starts_with(" ╭─ Your prompts ─"), "{text:#?}");
+        assert!(text[0].starts_with(" ╭─ Prompts ─"), "{text:#?}");
         assert!(text[1].starts_with(" │ tablet adb too  "), "{text:#?}");
         assert!(
             text[1].ends_with('│') && width_of(&text[1]) == WIDTH,
@@ -1821,7 +1965,7 @@ mod tests {
         // The selected one's context, around the match, cut at whole words
         p.key(Key::Down);
         let text = detail_text(&mut p, 18);
-        assert!(text[0].starts_with(" ╭─ Your prompts ─"), "{text:#?}");
+        assert!(text[0].starts_with(" ╭─ Prompts ─"), "{text:#?}");
         let body: Vec<&str> = text[1..4]
             .iter()
             .map(|t| t.trim_start_matches(" │ ").trim_end_matches('│').trim_end())
@@ -1858,7 +2002,7 @@ mod tests {
         let lines = hit_lines(&p.sessions()[hit.index], hit, &p, true, NOW, 80);
         assert_eq!(lines.len(), 1);
         let text = plain(&lines[0]);
-        assert!(text.starts_with("▼ ● x "), "{text}");
+        assert!(text.starts_with("↓ ● x "), "{text}");
         let lines = hit_lines(&p.sessions()[hit.index], hit, &p, false, NOW, 80);
         let text = plain(&lines[0]);
         assert!(text.starts_with("  ● x "), "{text}");
@@ -1911,7 +2055,7 @@ mod tests {
         // The tab row and seven sessions: no room is kept for a box not drawn
         assert_eq!(p.found_shown, 7);
         assert!(!text.iter().any(|t| t.contains('╭')), "{text:#?}");
-        assert!(text[7].starts_with(" ▼ ● x "), "{text:#?}");
+        assert!(text[7].starts_with(" ↓ ● x "), "{text:#?}");
     }
 
     #[test]
@@ -1926,20 +2070,20 @@ mod tests {
         type_text(&mut p, "/vechicle");
         p.key(Key::Down);
         assert!(matches!(p.selected(), Some(Row::Hit { .. })));
-        let text: Vec<String> = screen(&mut p, NOW, WIDTH as u16, 15)
+        let text: Vec<String> = screen(&mut p, true, NOW, WIDTH as u16, 15)
             .iter()
             .map(plain)
             .collect();
         // No room for the detail box over the path row, the close line, the tab row and two
         // sessions: the sessions fill the list instead
-        assert!(text[4].contains("open /vechicle"), "{text:#?}");
+        assert!(text[4].contains("+ Open /vechicle"), "{text:#?}");
         assert!(
             !text
                 .iter()
                 .any(|t| t.contains('╭') && t.contains("prompts")),
             "{text:#?}"
         );
-        assert_eq!(p.found_shown, 6);
+        assert_eq!(p.found_shown, 5);
         assert!(
             text.iter().any(|t| t.contains("No exact match")),
             "{text:#?}"
@@ -1964,52 +2108,61 @@ mod tests {
         p.set_sessions(sessions);
         type_text(&mut p, "linkedin");
         let text = panel_text(&mut p, WIDTH as u16 + 1);
-        // The box, a blank line, then 18 lines of list: the tab row, 11 sessions of one line,
+        // The box, a blank line, then 17 lines of list: the tab row, 10 sessions of one line,
         // then a blank line and the detail box of three lines of text
-        let hits = text.iter().filter(|t| t.contains("  cv ")).count();
-        assert_eq!(hits, 11, "{text:#?}");
+        let hits = text.iter().filter(|t| t.contains(" · cv ")).count();
+        assert_eq!(hits, 10, "{text:#?}");
         assert!(text[4].trim().starts_with("All 20"), "{text:#?}");
-        assert!(text[15].starts_with(" ▼ ● s10 "), "{text:#?}");
-        assert_eq!(text[16], "");
-        assert!(text[17].starts_with(" ╭─ Your prompts ─"), "{text:#?}");
-        assert!(text[21].starts_with(" ╰─"), "{text:#?}");
+        assert!(text[14].starts_with(" ↓ ● s9 "), "{text:#?}");
+        assert_eq!(text[15], "");
+        assert!(text[16].starts_with(" ╭─ Prompts ─"), "{text:#?}");
+        assert!(text[20].starts_with(" ╰─"), "{text:#?}");
         // The landing page fills its own room too
-        assert_eq!(p.found_shown, 11);
+        assert_eq!(p.found_shown, 10);
     }
 
     /// The panel's lines as text, `width` columns wide.
     fn panel_text(p: &mut Picker, width: u16) -> Vec<String> {
-        screen(p, NOW, width, 24).iter().map(plain).collect()
+        screen(p, true, NOW, width, 24).iter().map(plain).collect()
     }
 
     #[test]
     fn the_recent_entry_heads_the_list_and_opens_its_sessions_as_branches() {
         let mut p = recent_picker();
         let text = panel_text(&mut p, 80);
-        assert_eq!(text[4], "  ▸ ◷ Recent sessions…  any folder");
+        assert_eq!(text[4], "  ▸ Recent sessions");
         assert_eq!(text[5].trim(), "─".repeat(77));
         assert!(text[6].starts_with("❯ ▸ api"), "{}", text[6]);
         p.key(Key::Recent);
         let text = panel_text(&mut p, 80);
-        assert_eq!(text[4], "❯ ▾ ◷ Recent sessions…  any folder");
-        assert!(text[5].starts_with("      ├ task 0  api"), "{}", text[5]);
+        assert_eq!(text[4], "❯ ▾ Recent sessions");
+        // The folders in a column, as the sessions found have them
+        let at = |t: &str, name: &str| t.find(&format!(" · {name} ")).unwrap();
+        assert!(text[5].starts_with("      ├ task 0 "), "{}", text[5]);
         assert!(text[5].ends_with(" 1m"), "{}", text[5]);
         assert!(
-            text[6].starts_with("      ├ Banner options  cv"),
+            text[6].starts_with("      ├ Banner options "),
             "{}",
             text[6]
         );
         assert!(
-            text[7].starts_with("      └ Post on LinkedIn  cv"),
+            text[7].starts_with("      └ Post on LinkedIn "),
             "{}",
             text[7]
         );
+        assert_eq!(at(&text[5], "api"), at(&text[6], "cv"));
+        assert_eq!(at(&text[6], "cv"), at(&text[7], "cv"));
         // A rule parts its sessions from the folders
         assert_eq!(text[8].trim(), "─".repeat(77));
         let shown = p.shown();
         let line = list_lines(&p, &shown, NOW, 20, 80);
-        let clock = line[0].spans.iter().find(|s| s.content == "◷ ").unwrap();
-        assert_eq!(clock.style, CLAUDE);
+        let name = line[0]
+            .spans
+            .iter()
+            .find(|s| s.content == "Recent sessions")
+            .unwrap();
+        // Bold as a folder's name; lavender only because it is selected
+        assert!(name.style.add_modifier.contains(Modifier::BOLD));
     }
 
     #[test]
@@ -2036,17 +2189,18 @@ mod tests {
         let session = searchable("a", title, "/w/vehicle.k265", 7200.0, &[]);
         let line = recent_line(&session, false, false, NOW, WIDTH);
         let text = plain(&line);
+        // Its age ends at the right edge, as a folder's does
         assert_eq!(cell_len(&line), WIDTH, "{text}");
         assert!(text.starts_with("     ├ Dashboard"), "{text}");
-        assert!(text.contains("…  vehicle.k265 "), "{text}");
+        assert!(text.contains("… · vehicle.k265 "), "{text}");
         assert!(text.ends_with(" 2h"), "{text}");
         let name = line
             .spans
             .iter()
             .find(|s| s.content == "vehicle.k265")
             .unwrap();
-        assert_eq!(name.style, INACTIVE);
-        // A folder name too long for half the room is cut too
+        assert_eq!(name.style, FAINT);
+        // A folder name too long for its column is cut too
         let path = "/w/a-folder-with-a-really-long-name-indeed";
         let line = recent_line(
             &searchable("a", "short", path, 60.0, &[]),
@@ -2057,7 +2211,7 @@ mod tests {
         );
         assert!(cell_len(&line) <= WIDTH, "{}", plain(&line));
         assert!(
-            plain(&line).starts_with("     └ short  a-folder"),
+            plain(&line).starts_with("     └ short ") && plain(&line).contains(" · a-folder"),
             "{}",
             plain(&line)
         );
@@ -2068,7 +2222,7 @@ mod tests {
         let session = searchable("a", "short", "/w/api", 60.0, &[]);
         let line = recent_line(&session, true, true, NOW, WIDTH);
         assert!(
-            plain(&line).starts_with("     ▼ short  api"),
+            plain(&line).starts_with("     ↓ short ") && plain(&line).contains(" · api "),
             "{}",
             plain(&line)
         );
@@ -2079,24 +2233,32 @@ mod tests {
         let mut p = recent_picker();
         // On a folder, the recent key last of the entries' keys
         assert!(panel_footer(&mut p, 200)
-            .ends_with("Ctrl+n to new folder · Ctrl+o to open folder · Ctrl+r to recent sessions"));
+            .ends_with("Ctrl+n to add a folder · Ctrl+o to open a folder · Ctrl+r to show recent"));
         p.key(Key::Up);
-        assert_eq!(hint_texts(&mut p), ["Enter/→ to open", "Esc to cancel"]);
-        // As wide as the Alt+n popup on an 80-column terminal, the key is not cut off
+        assert_eq!(
+            hint_texts(&mut p),
+            ["Enter/→ to show sessions", "Esc to cancel"]
+        );
+        // As wide as the Alt+n popup on an 80-column terminal, no key is cut off
         assert_eq!(
             panel_footer(&mut p, 77),
-            " Enter/→ to open · Esc to cancel · Ctrl+r to recent sessions · Ctrl+n to ne…"
+            " Enter/→ to show sessions · Esc to clear search · Ctrl+r to show recent\n \
+             Ctrl+n to add a folder · Ctrl+o to open a folder"
         );
         p.key(Key::Right);
-        assert_eq!(hint_texts(&mut p), ["Enter/← to close", "Esc to cancel"]);
+        assert_eq!(
+            hint_texts(&mut p),
+            ["Enter/← to hide sessions", "Esc to cancel"]
+        );
         p.key(Key::Down);
         assert_eq!(
             hint_texts(&mut p),
-            ["Enter to resume", "← to close", "Esc to cancel"]
+            ["Enter to resume", "← to hide sessions", "Esc to cancel"]
         );
         assert_eq!(
             panel_footer(&mut p, 77),
-            " Enter to resume · ← to close · Esc to cancel · Ctrl+r to close recent · Ct…"
+            " Enter to resume · ← to hide sessions · Esc to clear search\n Ctrl+r to hide recent · \
+             Ctrl+n to add a folder · Ctrl+o to open a folder"
         );
     }
 }

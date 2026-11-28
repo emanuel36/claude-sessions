@@ -8,7 +8,7 @@
 use std::collections::HashSet;
 
 use anyhow::Context;
-use crossterm::event::{KeyCode, KeyEvent};
+use crossterm::event::KeyEvent;
 use ratatui::widgets::Paragraph;
 
 use crate::claude::hook;
@@ -20,8 +20,8 @@ use crate::term::tmux::{Cli, Runner};
 use crate::ui::folders::{ReplyIndex, Scan};
 use crate::ui::landing;
 use crate::ui::pane::{self, own_window, resets, App, Shell, Step, WINDOW_PAUSE};
-use crate::ui::picker::keys::{open, picker_key};
-use crate::ui::picker::{self, Picker, Root, Row};
+use crate::ui::picker::keys::{browse, open, Browsed};
+use crate::ui::picker::{Picker, Row};
 use crate::ui::runtime::{signal, Msg, Runtime, Schedule, Screen, Signal};
 use crate::ui::stats::Stats;
 use crate::ui::usage::Reader;
@@ -161,116 +161,21 @@ impl Landing {
         }
     }
 
-    /// Takes a key the user typed; returns whether the page may have changed.
-    ///
-    /// Searching, Esc ends the search and clears it, and keys other than Enter go to the folder
-    /// list. Enter opens a disk folder of Open another folder or a create row at once, as the
-    /// Alt+n panel does; on a folder of New folder it picks the parent and the search goes on,
-    /// its text cleared for the name; on an entry it closes it (the recent entry, it opens or
-    /// closes) and the search goes on; elsewhere it ends the search. Ctrl+r ends the search and
-    /// opens the recent entry.
-    /// Otherwise `/` starts a search, `n`, `o` and `r` open or close New folder, Open another
-    /// folder and the recent entry, `q` ends the server, Esc clears the search, Backspace with
-    /// nothing typed does in a tree or the recent entry what ← does, and the arrows, Enter and
-    /// the entries' Ctrl keys go to the list, Enter opening a window.
+    /// Takes a key the user typed, as [`browse`] does; returns whether the page may have
+    /// changed. Enter opens a window, `q` ends the server and Esc only clears a search.
     fn key(&mut self, key: &KeyEvent) -> bool {
-        if key.code == KeyCode::Esc {
-            self.end_search();
-            return true;
-        }
-        if self.searching {
-            if key.code == KeyCode::Enter {
-                self.enter_searching();
-            } else if picker_key(key) == Some(picker::Key::Recent) && self.picker.has_recent() {
-                // The list clears the text and opens the entry, which shows only while nothing
-                // is typed: the search ends with it, and so does its walk
-                self.searching = false;
-                self.picker.key(picker::Key::Recent);
-                self.picker.forget_walks();
-            } else if let Some(key) = picker_key(key) {
-                self.picker.key(key);
-            } else {
-                return false;
-            }
-            return true;
-        }
-        let Some(typed) = picker_key(key) else {
-            return false;
-        };
-        match typed {
-            picker::Key::Char('/') => self.searching = true,
-            picker::Key::Char('n') => {
-                self.picker.key(picker::Key::Entry(Root::New));
-            }
-            picker::Key::Char('o') => {
-                self.picker.key(picker::Key::Entry(Root::Open));
-            }
-            picker::Key::Char('r') => {
-                self.picker.key(picker::Key::Recent);
-            }
-            picker::Key::Char('q') => {
-                self.tmux.run(&["kill-server"]);
-            }
-            // With nothing typed, Backspace in a tree or the recent entry does what Left does
-            picker::Key::Backspace if self.picker.query.is_empty() && self.on_tree() => {
-                self.picker.key(typed);
-            }
-            picker::Key::Char(_) | picker::Key::Backspace => return false,
-            _ => {
-                if let Some(row) = self.picker.key(typed) {
-                    open(self.tmux.as_ref(), &row);
-                }
-            }
-        }
-        true
-    }
-
-    /// Whether the selected row is an entry, a folder of its tree, or a session of the recent
-    /// entry.
-    fn on_tree(&mut self) -> bool {
-        let row = self.picker.selected();
-        matches!(
-            row,
-            Some(Row::Root { .. } | Row::Dir { .. } | Row::RecentEntry | Row::Recent { .. })
-        )
-    }
-
-    /// Enter while searching: see [`Landing::key`].
-    fn enter_searching(&mut self) {
-        match self.picker.selected() {
-            Some(
-                Row::Root { .. }
-                | Row::RecentEntry
-                | Row::Dir {
-                    root: Root::New, ..
-                },
-            ) => {
-                self.picker.key(picker::Key::Enter);
-            }
-            Some(
-                row @ (Row::Dir {
-                    root: Root::Open, ..
-                }
-                | Row::Create { .. }
-                | Row::Hit { .. }
-                | Row::Recent { .. }),
-            ) => {
+        match browse(&mut self.picker, &mut self.searching, key) {
+            Browsed::Ignored | Browsed::Cancel => false,
+            Browsed::Changed => true,
+            Browsed::Open(row) => {
                 open(self.tmux.as_ref(), &row);
-                self.end_search();
+                true
             }
-            // The text stays, filtering the list; the walk read for it does not
-            _ => {
-                self.searching = false;
-                self.picker.forget_walks();
+            Browsed::Quit => {
+                self.tmux.run(&["kill-server"]);
+                true
             }
         }
-    }
-
-    /// Ends the search and clears it, with what it searched below and the walk it read.
-    fn end_search(&mut self) {
-        self.searching = false;
-        self.picker.end_search();
-        self.picker.forget_walks();
     }
 
     /// Reads again what is stale.
@@ -625,12 +530,12 @@ mod tests {
         let (mut page, _, mut runtime) = page();
         page.picker.set_sessions(linkedin_sessions(30, "/w/cv"));
         search(&mut page, &mut runtime, "linkedin");
-        // 20 lines of list: the tab row, one line a session, then a blank line and the detail
+        // 19 lines of list: the tab row, one line a session, then a blank line and the detail
         // box of three lines of text
         draw(&mut page, 30);
         let shown = page.picker.shown();
         let hits = shown.iter().filter(|r| matches!(r, Row::Hit { .. }));
-        assert_eq!(hits.count(), 13);
+        assert_eq!(hits.count(), 12);
     }
 
     #[test]
@@ -822,34 +727,6 @@ mod tests {
             ["projects", "prolog"],
             "read anew once the search ended"
         );
-    }
-
-    #[test]
-    fn a_search_ended_on_a_history_row_keeps_no_walk_past_a_reload() {
-        let (t, _, mut page, _, mut runtime) = home_page();
-        let (config, state) = (t.path().join("config"), t.path().join("state"));
-        page.scan = Scan::in_dir(Titles::new(false), config.clone());
-        page.shell.history = HistoryReader::with_dirs(false, config, state);
-        page.shell.usage = Reader::in_dir(t.path().join("journal"));
-        page.records = Box::new(|_| Vec::new());
-        press(&mut page, &mut runtime, &[KeyCode::Char('o')]);
-        search(&mut page, &mut runtime, "w");
-        while !matches!(page.picker.selected(), Some(Row::Folder { .. })) {
-            press(&mut page, &mut runtime, &[KeyCode::Down]);
-        }
-        press(&mut page, &mut runtime, &[KeyCode::Enter]);
-        assert!(!page.searching);
-        let listed = |page: &mut Landing| {
-            let shown = page.picker.shown();
-            shown
-                .iter()
-                .any(|r| matches!(r, Row::Dir { label, .. } if label == "wiki"))
-        };
-        assert!(!listed(&mut page));
-        std::fs::create_dir(t.path().join("wiki")).unwrap();
-        page.shell.stale.history = true;
-        page.reload(NOW);
-        assert!(listed(&mut page), "the ended search's walk is read anew");
     }
 
     #[test]
@@ -1098,12 +975,12 @@ mod tests {
         page.picker.set_sessions(sessions);
         assert_eq!(ages(&mut page.picker).len(), 3);
         search(&mut page, &mut runtime, "linkedin");
-        // 22 lines of list: the tab row, 15 sessions of one line, then a blank line and the
+        // 21 lines of list: the tab row, 14 sessions of one line, then a blank line and the
         // detail box
         draw(&mut page, 32);
         let got = ages(&mut page.picker);
-        // The folders, then the first 15 of the 20 found; the session not found is not there
-        assert_eq!(got.len(), 3 + 15);
+        // The folders, then the first 14 of the 20 found; the session not found is not there
+        assert_eq!(got.len(), 3 + 14);
         assert!(!got.contains(&(NOW - 5.0)), "{got:?}");
     }
 

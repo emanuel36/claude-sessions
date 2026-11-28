@@ -18,7 +18,7 @@ sidebar that lists them all and a landing page to start or resume any of them.
 | Most urgent session first, Alt+↑ / Alt+↓ | — | ✓ |
 | Resume a session from any folder | per folder | ✓ |
 | Search sessions by title, your prompts or Claude's replies, any folder *(new)* | — | ✓ |
-| See where each search match came from: `All · Title · You · Claude` *(new)* | — | ✓ |
+| See where each search match came from: `All · Title · Prompts · Replies` *(new)* | — | ✓ |
 | Start in a new or unlisted folder from the list *(new)* | — | ✓ |
 | Latest sessions of every folder in one list *(new)* | — | ✓ |
 | Spend today and this week, 5-hour and 7-day quota | partial | ✓ |
@@ -42,13 +42,13 @@ session, and the day's and week's statistics.
 | Keys | Does |
 |---|---|
 | Alt+↑ / Alt+↓ | Previous / next session, most urgent first |
-| Alt+n | New-session panel: pick a folder, resume a session, or search |
+| Alt+n | New-session panel: pick a folder, resume a session, or search (not on the landing page, which has the same list) |
 | Alt+c | Close the current session, after a confirmation |
-| Ctrl+n / Ctrl+o / Ctrl+r | New-session panel and landing page: show or hide New folder / Open another folder / Recent sessions |
-| / | Landing page: search |
-| Tab / Shift+Tab | While searching: next / previous source tab (All, Title, You, Claude) |
-| n / o / r | Landing page: show or hide New folder / Open another folder / Recent sessions |
-| q | Landing page: end `cst` and every session in it |
+| Ctrl+n / Ctrl+o / Ctrl+r | While searching: show or hide New folder / Open another folder / Recent sessions |
+| / | Landing page and new-session panel: search |
+| Tab / Shift+Tab | While searching: next / previous source tab (All, Title, Prompts, Replies) |
+| n / o / r | Landing page and new-session panel: show or hide New folder / Open another folder / Recent sessions |
+| q | Landing page: end `cst` and every session in it; new-session panel: close it |
 
 ## Get started
 
