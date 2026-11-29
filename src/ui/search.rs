@@ -894,7 +894,11 @@ mod tests {
         }
     }
 
+    // Takes seconds unoptimised, where its budget only catches gross slowdowns; CI runs it
+    // optimised, where the budget is one frame
     #[test]
+    #[ignore = "slow unoptimised; run with cargo nextest run --cargo-profile fast \
+                --run-ignored only --lib -E 'test(typing_stays_fast)'"]
     fn typing_stays_fast_on_a_big_history() {
         const VOCAB: &[&str] = &[
             "the",

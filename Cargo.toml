@@ -7,6 +7,16 @@ description = "A sidebar for Claude Code sessions in tmux"
 license = "Apache-2.0"
 publish = false
 
+# No doctests in the crate; rustdoc would still build and run an empty harness
+[lib]
+doctest = false
+
+# main.rs only dispatches to the library, which the unit tests cover
+[[bin]]
+name = "cst"
+path = "src/main.rs"
+test = false
+
 [dependencies]
 anyhow = "1"
 chrono = { version = "0.4", default-features = false, features = ["serde", "clock"] }
@@ -21,8 +31,13 @@ sha2 = "0.10"
 unicode-width = "0.2"
 
 [dev-dependencies]
-proptest = "1"
+proptest = { version = "1", default-features = false, features = ["std"] }
 tempfile = "3"
+
+# Full debug info triples the size of every test binary, and the endpoint scanner reads each new
+# one before it runs; file and line numbers are all the panics and backtraces need
+[profile.dev]
+debug = "line-tables-only"
 
 # Tests hash whole binaries; unoptimised SHA-256 takes seconds on them
 [profile.dev.package.sha2]
@@ -38,3 +53,13 @@ codegen-units = 1
 panic = "abort"
 strip = true
 opt-level = 3
+
+# Release speed without the link-time optimisation, for trying a build by hand:
+# cargo build --profile fast
+[profile.fast]
+inherits = "release"
+lto = false
+codegen-units = 16
+# Tests unwind; symbols keep a failure's backtrace readable
+panic = "unwind"
+strip = false

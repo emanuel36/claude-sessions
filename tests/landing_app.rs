@@ -9,8 +9,9 @@ use std::time::Duration;
 
 use support::{write_history, write_program, TmuxApp};
 
-/// How long the page gets to start and draw its first frame.
-const START: Duration = Duration::from_secs(5);
+/// How long the page gets to start and draw its first frame; a machine that
+/// scans each new binary, with other tests starting theirs, can take seconds.
+const START: Duration = Duration::from_secs(15);
 
 /// The landing page in window `home`, over a history of two folders: `alpha-proj` used a
 /// minute ago, then `beta-proj`. A `claude` that sleeps is first on the page's PATH, which the

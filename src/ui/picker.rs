@@ -403,6 +403,25 @@ impl Picker {
         }
     }
 
+    /// Puts the cursor back on `before`, the row it was on before the rows were read again,
+    /// wherever that row is now; the cursor is an index, so it would otherwise land on whatever
+    /// row took that place. A found session moved out of the block on show scrolls it back in.
+    /// Nothing changes once `before` is no longer listed.
+    pub fn follow(&mut self, before: Option<Row>) {
+        let Some(before) = before else { return };
+        if let Row::Hit { path, id, .. } = &before {
+            let sessions = &self.sessions;
+            let rank = self.found().iter().position(|hit| {
+                (sessions.get(hit.index)).is_some_and(|s| &s.path == path && &s.id == id)
+            });
+            if let Some(rank) = rank {
+                let lowest = (rank + 1).saturating_sub(self.found_shown);
+                self.found_scroll = self.found_scroll.max(lowest).min(rank);
+            }
+        }
+        self.select(|r| r.same_line(&before));
+    }
+
     /// Scrolls the recent sessions so the one of `path` and `id` is on show, the cursor on it;
     /// nothing changes once it is no longer listed.
     fn follow_recent(&mut self, path: &str, id: &str) {
@@ -2573,6 +2592,44 @@ pub(crate) mod tests {
         p.set_sessions(sessions);
         assert!(p.selected().unwrap().same_line(&selected.unwrap()));
         assert_eq!(recent_ids(&mut p)[0], "r11");
+    }
+
+    #[test]
+    fn a_found_session_followed_through_new_sessions_stays_selected() {
+        let mut p = picker(false);
+        let mut sessions = vec![
+            searchable("t1", "task one", "/w/api", 60.0, &[]),
+            searchable("t2", "task two", "/w/api", 120.0, &[]),
+        ];
+        p.set_sessions(sessions.clone());
+        type_text(&mut p, "task");
+        p.key(Key::Down);
+        let before = p.selected();
+        assert!(matches!(&before, Some(Row::Hit { .. })));
+        // The other session moves ahead of it: the same place now holds another session
+        sessions[0].last -= 1000.0;
+        p.set_sessions(sessions);
+        assert!(!p.selected().unwrap().same_line(before.as_ref().unwrap()));
+        p.follow(before.clone());
+        assert!(p.selected().unwrap().same_line(&before.unwrap()));
+    }
+
+    #[test]
+    fn a_found_session_moved_out_of_the_block_on_show_scrolls_back_in() {
+        let mut p = picker(false);
+        p.found_shown = 2;
+        let mut sessions: Vec<Searchable> = (0..5)
+            .map(|i| searchable(&format!("t{i}"), "task", "/w/api", f64::from(i), &[]))
+            .collect();
+        p.set_sessions(sessions.clone());
+        type_text(&mut p, "task");
+        let before = p.selected();
+        assert!(matches!(&before, Some(Row::Hit { id, .. }) if id == "t0"));
+        // Now the oldest: last of the five, below the two on show
+        sessions[0].last -= 1000.0;
+        p.set_sessions(sessions);
+        p.follow(before.clone());
+        assert!(p.selected().unwrap().same_line(&before.unwrap()));
     }
 
     #[test]

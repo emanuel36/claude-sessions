@@ -7,8 +7,9 @@ use std::time::Duration;
 
 use support::{write_history, TmuxApp};
 
-/// How long the panel gets to start and list the folders.
-const START: Duration = Duration::from_secs(5);
+/// How long the panel gets to start and list the folders; a machine that
+/// scans each new binary, with other tests starting theirs, can take seconds.
+const START: Duration = Duration::from_secs(15);
 
 /// The panel in window `pick`, over a history of two folders: `alpha-proj` used a minute ago,
 /// then `beta-proj`.

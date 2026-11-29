@@ -18,9 +18,15 @@ jobs:
         with:
           components: clippy, rustfmt
       - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@nextest
       - name: Format
         run: cargo fmt --check
       - name: Clippy
         run: cargo clippy --all-targets -- -D warnings
       - name: Test
-        run: cargo test
+        run: cargo nextest run --profile ci
+      # Ignored in debug, where it is slow and its budget loose
+      - name: Search speed
+        run: >-
+          cargo nextest run --cargo-profile fast --profile ci --run-ignored only --lib
+          -E 'test(typing_stays_fast)'
