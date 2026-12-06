@@ -841,18 +841,17 @@ mod tests {
     fn typing_then_enter_on_nothing_keeps_the_text() {
         let (mut page, calls, mut runtime) = page();
         let keys = [
-            KeyCode::Char('w'),
-            KeyCode::Char('e'),
-            KeyCode::Char('b'),
+            KeyCode::Char('z'),
+            KeyCode::Char('z'),
+            KeyCode::Char('z'),
             KeyCode::Enter,
         ];
         press(&mut page, &mut runtime, &keys);
-        assert_eq!(page.picker.query, "web");
+        assert_eq!(page.picker.query, "zzz");
         assert!(page.searching);
         assert_eq!(calls.calls(), Vec::<Vec<String>>::new());
-        // The text keeps searching the sessions: the folder `web` is not listed
-        let shown = page.picker.shown();
-        assert!(!shown.iter().any(|r| matches!(r, Row::Folder { .. })));
+        // Nothing matches: no folder or session is listed
+        assert!(page.picker.shown().is_empty());
     }
 
     #[test]

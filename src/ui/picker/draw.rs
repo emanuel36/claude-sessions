@@ -951,6 +951,10 @@ pub fn entry_hints(
 /// * `row`: the selected row, if any.
 /// * `picker`: what is open and typed, to tell whether → opens or ← closes.
 pub fn hints(row: Option<&Row>, picker: &Picker) -> Vec<(&'static str, &'static str)> {
+    // A search of the sessions leaves a folder's row nothing to show: only to start in it
+    if picker.searching_sessions() && matches!(row, Some(Row::Folder { .. })) {
+        return vec![("Enter", "start a session"), ("Esc", "cancel")];
+    }
     let left = picker.query.is_empty();
     let mut keys = match row {
         Some(r) => match r {
@@ -1091,8 +1095,9 @@ mod tests {
         SPEND_WIDTH, TAB_GROUND,
     };
     use crate::ui::picker::tests::{
-        creates, hit_id, home_picker, label, linkedin_picker, list, no_dirs, open_documents,
-        picker, recent_picker, replied, searchable, session_ids, sessions, set, type_text, NOW,
+        creates, folders, hit_id, home_picker, label, linkedin_picker, list, no_dirs,
+        open_documents, picker, recent_picker, replied, searchable, session_ids, sessions, set,
+        type_text, NOW,
     };
     use crate::ui::picker::{Folder, Key, Picker, Root, Row, WIDTH};
     use crate::ui::search::{Hit, Source};
@@ -1304,6 +1309,15 @@ mod tests {
         assert!(!says(&mut p));
         p.query = "zz".into();
         assert!(says(&mut p));
+    }
+
+    #[test]
+    fn only_folders_matching_is_not_nothing_matches() {
+        let mut p = list(&folders(), 0, &set(&[]));
+        p.set_sessions(vec![searchable("a", "unrelated", "/w/web", 60.0, &[])]);
+        type_text(&mut p, "api");
+        assert!(p.found().is_empty());
+        assert!(!says_nothing_matches(&mut p));
     }
 
     #[test]
