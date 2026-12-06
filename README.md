@@ -44,11 +44,11 @@ session, and the day's and week's statistics.
 | Alt+↑ / Alt+↓ | Previous / next session, most urgent first |
 | Alt+n | New-session panel: pick a folder, resume a session, or search (not on the landing page, which has the same list) |
 | Alt+c | Close the current session, after a confirmation |
-| Ctrl+n / Ctrl+o / Ctrl+r | While searching: show or hide New folder / Open another folder / Recent sessions |
-| / | Landing page and new-session panel: search |
-| Tab / Shift+Tab | While searching: next / previous source tab (All, Title, Prompts, Replies) |
-| n / o / r | Landing page and new-session panel: show or hide New folder / Open another folder / Recent sessions |
-| q | Landing page: end `cst` and every session in it; new-session panel: close it |
+| Typing | Landing page and new-session panel: search every session as you type |
+| Ctrl+n / Ctrl+o / Ctrl+r | Landing page and new-session panel: show or hide New folder / Open another folder / Recent sessions |
+| Ctrl+q | Landing page: end `cst` and every session in it |
+| Esc | Clear the search text; with none, close the new-session panel (the landing page ignores it) |
+| Tab / Shift+Tab | While typing: next / previous source tab (All, Title, Prompts, Replies) |
 
 ## Get started
 

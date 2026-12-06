@@ -2,10 +2,10 @@
 //! opens for Alt+n.
 //!
 //! It draws its search line first, then reads the history, which takes a moment when long. Its
-//! keys are the landing page's: `/` starts a search, `n`, `o` and `r` open the entries. It ends
-//! on `q`, Esc out of a search, Ctrl+C or Ctrl+Q, and once Enter opened a window. It reads
-//! Claude's replies from their index, refreshes the index in the background and reads it again
-//! once rewritten.
+//! keys are the landing page's: typing searches at once, Ctrl+n, Ctrl+o and Ctrl+r open the
+//! entries. It ends on Esc with nothing typed (Esc first clears the search), Ctrl+C or Ctrl+Q,
+//! and once Enter opened a window. It reads Claude's replies from their index, refreshes the
+//! index in the background and reads it again once rewritten.
 
 use std::collections::HashSet;
 use std::path::Path;
@@ -290,7 +290,7 @@ mod tests {
 
     #[test]
     fn a_typed_path_opens_there() {
-        let mut keys = chars("//w/api");
+        let mut keys = chars("/w/api");
         keys.push(KeyCode::Enter);
         let (_, _, calls) = drive(&keys);
         assert_eq!(calls.calls(), [["new-window", "-c", "/w/api", "claude"]]);
@@ -298,7 +298,7 @@ mod tests {
 
     #[test]
     fn a_typed_path_stays_selected_and_opens_no_folder() {
-        let mut keys = chars("//w/api");
+        let mut keys = chars("/w/api");
         keys.extend([KeyCode::Down, KeyCode::Right, KeyCode::Down, KeyCode::Left]);
         let (mut panel, _, _) = drive(&keys);
         assert!(matches!(panel.picker.selected(), Some(Row::Path { .. })));
@@ -352,26 +352,24 @@ mod tests {
     }
 
     #[test]
-    fn the_panel_opens_out_of_a_search_and_plain_n_and_o_open_the_entries() {
-        let (panel, steps, _) = drive(&[KeyCode::Char('n')]);
-        assert_eq!(steps, [Step::Draw]);
-        assert_eq!(panel.picker.open, vec![Root::New]);
-        let (panel, _, _) = drive(&[KeyCode::Char('o')]);
-        assert_eq!(panel.picker.open, vec![Root::Open]);
-        assert!(panel.picker.query.is_empty());
-    }
-
-    #[test]
-    fn slash_starts_a_search_where_n_and_o_filter() {
-        let (panel, _, _) = drive(&chars("/no"));
+    fn n_and_o_type_into_the_search() {
+        let (panel, steps, _) = drive(&chars("no"));
+        assert_eq!(steps, [Step::Draw, Step::Draw]);
         assert!(panel.searching);
         assert_eq!(panel.picker.query, "no");
         assert!(panel.picker.open.is_empty());
     }
 
     #[test]
+    fn typing_searches_the_sessions_without_a_slash() {
+        let (panel, _, _) = drive(&chars("a"));
+        assert!(panel.searching);
+        assert_eq!(panel.picker.query, "a");
+    }
+
+    #[test]
     fn escape_ends_a_search_then_closes() {
-        let (panel, steps, _) = drive(&[KeyCode::Char('/'), KeyCode::Char('a'), KeyCode::Esc]);
+        let (panel, steps, _) = drive(&[KeyCode::Char('a'), KeyCode::Esc]);
         assert_eq!(steps.last(), Some(&Step::Draw));
         assert!(!panel.searching && panel.picker.query.is_empty());
         let (_, steps, calls) = drive(&[KeyCode::Esc]);
@@ -380,11 +378,9 @@ mod tests {
     }
 
     #[test]
-    fn q_closes_out_of_a_search_and_types_in_one() {
-        let (_, steps, _) = drive(&[KeyCode::Char('q')]);
-        assert_eq!(steps, [Step::Quit]);
-        let (panel, steps, _) = drive(&chars("/q"));
-        assert_eq!(steps.last(), Some(&Step::Draw));
+    fn q_types_into_the_search() {
+        let (panel, steps, _) = drive(&chars("q"));
+        assert_eq!(steps, [Step::Draw]);
         assert_eq!(panel.picker.query, "q");
     }
 
@@ -401,7 +397,7 @@ mod tests {
 
     #[test]
     fn enter_with_nothing_listed_stays() {
-        let mut keys = chars("/zzz");
+        let mut keys = chars("zzz");
         keys.push(KeyCode::Enter);
         let (_, steps, calls) = drive(&keys);
         assert_eq!(steps.last(), Some(&Step::Draw));

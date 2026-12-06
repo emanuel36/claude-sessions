@@ -42,11 +42,11 @@ fn panel_escape_exits() {
 }
 
 #[test]
-fn panel_slash_then_typing_searches_the_sessions() {
+fn panel_typing_searches_the_sessions() {
     let Some(panel) = start() else { return };
     panel.assert_shows("alpha-proj", START);
     panel.assert_shows("beta-proj", START);
-    panel.type_text("/docs");
+    panel.type_text("docs");
     panel.assert_shows("❯ docs", Duration::from_secs(2));
     // Only the session found is listed, with its folder: no folder row
     panel.assert_shows("write the docs", Duration::from_secs(2));

@@ -45,72 +45,59 @@ pub enum Browsed {
     Changed,
     /// Enter picked a row to open; the search, if any, ended.
     Open(picker::Row),
-    /// `q`, out of a search.
+    /// Ctrl+q.
     Quit,
-    /// Esc with no search to end or clear.
+    /// Esc with no text to clear.
     Cancel,
 }
 
 /// Takes a key pressed in the folder list, as the landing page and the Alt+n panel do.
 ///
-/// Searching, Esc ends the search and clears it, and keys other than Enter go to the folder
-/// list. Enter opens a disk folder of Open another folder or a create row at once; on a folder
-/// of New folder it picks the parent and the search goes on, its text cleared for the name; on
-/// an entry it closes it (the recent entry, it opens or closes) and the search goes on; on a
-/// folder, a session or a typed path it opens it; with nothing selected it ends the search.
-/// Ctrl+r ends the search and opens the recent entry.
-/// Otherwise `/` starts a search, `n`, `o` and `r` open or close New folder, Open another
-/// folder and the recent entry, `q` quits, Esc clears text left typed or cancels, Backspace
-/// with nothing typed does in a tree or the recent entry what ← does, and the arrows, Enter
-/// and the entries' Ctrl keys go to the list.
+/// Characters type into the search at once, and `searching` follows the text: it is set while
+/// text is typed and clear otherwise. Esc clears the text, or cancels with none typed. Ctrl+q
+/// quits. Enter with text typed opens a disk folder of Open another folder or a create row at
+/// once; on a folder of New folder it picks the parent and the search goes on, its text cleared
+/// for the name; on an entry it closes it (the recent entry, it opens or closes) and the search
+/// goes on; on a folder, a session or a typed path it opens it; with nothing selected the text
+/// stays. Ctrl+r clears the text and opens the recent entry. With nothing typed, Enter opens
+/// the row picked, Backspace does nothing, and the arrows and the entries' Ctrl keys go to the
+/// list.
 ///
 /// # Arguments
 /// * `picker`: the folder list.
-/// * `searching`: whether characters type into the search; `/` sets it and leaving clears it.
+/// * `searching`: whether text is typed; [`browse`] sets it after every key.
 /// * `key`: the key pressed.
 pub fn browse(picker: &mut picker::Picker, searching: &mut bool, key: &KeyEvent) -> Browsed {
+    let browsed = take(picker, searching, key);
+    *searching = !picker.query.is_empty();
+    browsed
+}
+
+/// [`browse`], before `searching` follows the text.
+fn take(picker: &mut picker::Picker, searching: &mut bool, key: &KeyEvent) -> Browsed {
     if key.code == KeyCode::Esc {
-        if !*searching && picker.query.is_empty() {
+        if picker.query.is_empty() {
             return Browsed::Cancel;
         }
         end_search(picker, searching);
         return Browsed::Changed;
     }
+    if key.modifiers == KeyModifiers::CONTROL && key.code == KeyCode::Char('q') {
+        return Browsed::Quit;
+    }
     let Some(typed) = picker_key(key) else {
         return Browsed::Ignored;
     };
-    if *searching {
-        if typed == picker::Key::Enter {
-            return enter_searching(picker, searching);
-        }
-        if typed == picker::Key::Recent && picker.has_recent() {
+    let typing = !picker.query.is_empty();
+    match typed {
+        picker::Key::Enter if typing => return enter_searching(picker, searching),
+        picker::Key::Backspace if !typing => return Browsed::Ignored,
+        picker::Key::Recent if typing && picker.has_recent() => {
             // The list clears the text and opens the entry, which shows only while nothing is
             // typed: the search ends with it, and so does its walk
-            *searching = false;
             picker.key(typed);
             picker.forget_walks();
-        } else {
-            picker.key(typed);
         }
-        return Browsed::Changed;
-    }
-    match typed {
-        picker::Key::Char('/') => *searching = true,
-        picker::Key::Char('n') => {
-            picker.key(picker::Key::Entry(picker::Root::New));
-        }
-        picker::Key::Char('o') => {
-            picker.key(picker::Key::Entry(picker::Root::Open));
-        }
-        picker::Key::Char('r') => {
-            picker.key(picker::Key::Recent);
-        }
-        picker::Key::Char('q') => return Browsed::Quit,
-        // With nothing typed, Backspace in a tree or the recent entry does what Left does
-        picker::Key::Backspace if picker.query.is_empty() && on_tree(picker) => {
-            picker.key(typed);
-        }
-        picker::Key::Char(_) | picker::Key::Backspace => return Browsed::Ignored,
         _ => {
             if let Some(row) = picker.key(typed) {
                 return Browsed::Open(row);
@@ -118,16 +105,6 @@ pub fn browse(picker: &mut picker::Picker, searching: &mut bool, key: &KeyEvent)
         }
     }
     Browsed::Changed
-}
-
-/// Whether the selected row is an entry, a folder of its tree, or a session of the recent
-/// entry.
-fn on_tree(picker: &mut picker::Picker) -> bool {
-    use picker::Row;
-    matches!(
-        picker.selected(),
-        Some(Row::Root { .. } | Row::Dir { .. } | Row::RecentEntry | Row::Recent { .. })
-    )
 }
 
 /// Enter while searching: see [`browse`].
@@ -160,9 +137,7 @@ fn enter_searching(picker: &mut picker::Picker, searching: &mut bool) -> Browsed
                 end_search(picker, searching);
                 return Browsed::Open(row);
             }
-            // Nothing to open: the text stays, filtering the list; the walk read for it does not
-            *searching = false;
-            picker.forget_walks();
+            // Nothing to open: the text stays
         }
     }
     Browsed::Changed

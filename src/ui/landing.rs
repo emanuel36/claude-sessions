@@ -57,29 +57,18 @@ pub fn header(opened: usize, now: f64, width: usize) -> Vec<Line<'static>> {
 }
 
 /// What the keys do on the landing page: those of the selected row, as in the Alt+n panel,
-/// then `/` and `q`, which only this page takes, then the keys that open the entries, last as
-/// a line too long loses them first. Esc here only clears a search, so the panel's
+/// then Ctrl+q, which only this page takes, then the keys that open the entries, last as a
+/// line too long loses them first. Esc here only clears a search, so the panel's
 /// `Esc to cancel` is left out.
 ///
 /// # Arguments
 /// * `row`: the selected row, if any.
 /// * `picker`: what is open, to tell whether → opens or ← closes.
-/// * `searching`: whether characters type into the search, so the entries take Ctrl+n, Ctrl+o
-///   and Ctrl+r rather than `n`, `o` and `r`.
-pub fn footer(
-    row: Option<&Row>,
-    picker: &Picker,
-    searching: bool,
-) -> Vec<(&'static str, &'static str)> {
+pub fn footer(row: Option<&Row>, picker: &Picker) -> Vec<(&'static str, &'static str)> {
     let mut keys = picker::hints(row, picker);
     keys.retain(|&(key, _)| key != "Esc");
-    keys.extend([("/", "search"), ("q", "quit")]);
-    let entries = if searching {
-        picker::ENTRY_KEYS
-    } else {
-        ["n", "o", "r"]
-    };
-    keys.extend(picker::entry_hints(entries, row, picker));
+    keys.push(("Ctrl+q", "quit"));
+    keys.extend(picker::entry_hints(picker::ENTRY_KEYS, row, picker));
     keys
 }
 
@@ -155,15 +144,9 @@ pub fn screen(
     });
     let mut left = header(opened, now, list_width);
     left.push(Line::default());
-    // Out of a search, the box tells how to start one
-    let hint = if searching {
-        picker::placeholder(picker)
-    } else {
-        "/ to search"
-    };
     left.extend(search_box(
         &picker.query,
-        hint,
+        picker::placeholder(picker),
         searching,
         picker.cursor_lit,
         list_width,
@@ -202,7 +185,7 @@ pub fn screen(
         })
         .collect();
     let keys_width = width.saturating_sub(1 + margin.len());
-    let keys = footer(shown.get(picker.cursor), picker, searching);
+    let keys = footer(shown.get(picker.cursor), picker);
     let foot = hints_lines(&keys, keys_width, KEYS);
     // On the last lines, whether the keys take one or two
     lines.resize(height.saturating_sub(foot.len()), Line::default());
@@ -326,11 +309,11 @@ mod tests {
         let border = "─".repeat(57);
         assert_eq!(idle[0], "");
         assert_eq!(idle[1], format!("╭{border}╮"));
-        assert_eq!(idle[2], format!("│ ❯ / to search{}│", " ".repeat(43)));
+        assert_eq!(idle[2], format!("│ ❯ Type to search…{}│", " ".repeat(39)));
         assert_eq!(idle[3], format!("╰{border}╯"));
         assert_eq!(idle[4], "");
-        // While searching, nothing typed yet: the panel's placeholder after the cursor
-        assert!(box_of(&mut p, true)[2].starts_with("│ ❯ _ Search folders and sessions…"));
+        // Focused, nothing typed yet: the placeholder after the cursor
+        assert!(box_of(&mut p, true)[2].starts_with("│ ❯ _ Type to search…"));
         p.query = "ap".into();
         assert!(box_of(&mut p, true)[2].starts_with("│ ❯ ap_ "));
         // A search ended keeps its text, with no cursor
@@ -338,7 +321,7 @@ mod tests {
     }
 
     #[test]
-    fn the_landing_footer_adds_search_and_quit() {
+    fn the_landing_footer_adds_quit() {
         let mut p = picker();
         // The footer sits under the list, which the statistics' width pushes right
         let last = |p: &mut Picker| {
@@ -347,32 +330,25 @@ mod tests {
         };
         assert_eq!(
             last(&mut p),
-            "Enter to start a session · → to show sessions · / to search · q to quit · n to add a \
-             folder · o to open a folder"
+            "Enter to start a session · → to show sessions · Ctrl+q to quit · Ctrl+n to add a \
+             folder · Ctrl+o to open a folder"
         );
         let row = p.selected();
         assert_eq!(
-            footer(row.as_ref(), &p, false),
+            footer(row.as_ref(), &p),
             [
                 ("Enter", "start a session"),
                 ("→", "show sessions"),
-                ("/", "search"),
-                ("q", "quit"),
-                ("n", "add a folder"),
-                ("o", "open a folder")
+                ("Ctrl+q", "quit"),
+                ("Ctrl+n", "add a folder"),
+                ("Ctrl+o", "open a folder")
             ]
-        );
-        // While searching, n and o are typed: the entries take their Ctrl keys
-        let keys = footer(row.as_ref(), &p, true);
-        assert_eq!(
-            keys[4..],
-            [("Ctrl+n", "add a folder"), ("Ctrl+o", "open a folder")]
         );
         // On an entry, its own keys only
         p.key(Key::Entry(Root::New));
         assert_eq!(
             last(&mut p),
-            "Enter/← to close · / to search · q to quit · n to close New folder · o to open a \
+            "Enter/← to close · Ctrl+q to quit · Ctrl+n to close New folder · Ctrl+o to open a \
              folder"
         );
     }
@@ -397,7 +373,7 @@ mod tests {
             .map(|line| from(line, margin))
             .collect();
         assert_eq!(lines.len(), 30);
-        assert!(lines[5].starts_with("│ ❯ / to search"), "{}", lines[5]);
+        assert!(lines[5].starts_with("│ ❯ Type to search…"), "{}", lines[5]);
         assert!(lines[8].starts_with("❯ ▾ api"), "{}", lines[8]);
         assert!(
             lines[9].starts_with("    3 sessions · $12.50 7d"),
@@ -459,9 +435,9 @@ mod tests {
         assert_eq!(
             foot,
             [
-                "Enter to start a session · → to show sessions · / to search · q to quit · n to \
+                "Enter to start a session · → to show sessions · Ctrl+q to quit · Ctrl+n to \
                  add a folder",
-                "o to open a folder"
+                "Ctrl+o to open a folder"
             ]
         );
         // The second line starts under the first
@@ -486,8 +462,8 @@ mod tests {
 
     #[test]
     fn a_footer_too_long_is_cut_with_an_ellipsis() {
-        let line = hints_line(&footer(None, &picker(), false), 20);
-        assert_eq!(plain(&line), " / to search · q to…");
+        let line = hints_line(&footer(None, &picker()), 20);
+        assert_eq!(plain(&line), " Ctrl+q to quit · C…");
     }
 
     #[test]

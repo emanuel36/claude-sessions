@@ -836,7 +836,7 @@ fn list_body(
 /// new folder.
 pub fn placeholder(picker: &Picker) -> &'static str {
     if picker.open.is_empty() {
-        "Search folders and sessions…"
+        "Type to search…"
     } else {
         "Search folders, or type a new folder's name…"
     }
@@ -951,6 +951,10 @@ pub fn entry_hints(
 /// * `row`: the selected row, if any.
 /// * `picker`: what is open and typed, to tell whether → opens or ← closes.
 pub fn hints(row: Option<&Row>, picker: &Picker) -> Vec<(&'static str, &'static str)> {
+    // A search of the sessions leaves a folder's row nothing to show: only to start in it
+    if picker.searching_sessions() && matches!(row, Some(Row::Folder { .. })) {
+        return vec![("Enter", "start a session"), ("Esc", "cancel")];
+    }
     let left = picker.query.is_empty();
     let mut keys = match row {
         Some(r) => match r {
@@ -1020,8 +1024,7 @@ const PANEL_KEYS: usize = 2;
 ///
 /// # Arguments
 /// * `picker`: the folder list and what the user did in it.
-/// * `searching`: whether characters type into the search, so the entries take Ctrl+n, Ctrl+o
-///   and Ctrl+r rather than `n`, `o` and `r`.
+/// * `searching`: whether text is typed into the search, shown by a cursor.
 /// * `now`: current time as a Unix timestamp.
 /// * `width`, `height`: the panel's size.
 pub fn screen(
@@ -1037,27 +1040,21 @@ pub fn screen(
     let room = height.saturating_sub(5 + PANEL_KEYS);
     picker.fit_found(room);
     let shown = picker.shown();
-    // Out of a search, the box tells how to start one
-    let hint = if searching {
-        placeholder(picker)
-    } else {
-        "/ to search"
-    };
-    let mut lines = search_box(&picker.query, hint, searching, picker.cursor_lit, width);
+    let mut lines = search_box(
+        &picker.query,
+        placeholder(picker),
+        searching,
+        picker.cursor_lit,
+        width,
+    );
     lines.push(Line::default());
     lines.extend(list_lines(picker, &shown, now, room, width));
     // The entries' keys last: a footer too long loses them first
     let row = shown.get(picker.cursor);
     let mut keys = hints(row, picker);
-    let entries = if searching {
-        ENTRY_KEYS
-    } else {
-        keys.push(("/", "search"));
-        ["n", "o", "r"]
-    };
-    keys.extend(entry_hints(entries, row, picker));
-    // Esc here ends the search, or clears text left from one, before it closes the panel
-    if searching || !picker.query.is_empty() {
+    keys.extend(entry_hints(ENTRY_KEYS, row, picker));
+    // Esc here clears the text typed before it closes the panel
+    if !picker.query.is_empty() {
         for key in &mut keys {
             if key.0 == "Esc" {
                 *key = ("Esc", "clear search");
@@ -1098,8 +1095,9 @@ mod tests {
         SPEND_WIDTH, TAB_GROUND,
     };
     use crate::ui::picker::tests::{
-        creates, hit_id, home_picker, label, linkedin_picker, list, no_dirs, open_documents,
-        picker, recent_picker, replied, searchable, session_ids, sessions, set, type_text, NOW,
+        creates, folders, hit_id, home_picker, label, linkedin_picker, list, no_dirs,
+        open_documents, picker, recent_picker, replied, searchable, session_ids, sessions, set,
+        type_text, NOW,
     };
     use crate::ui::picker::{Folder, Key, Picker, Root, Row, WIDTH};
     use crate::ui::search::{Hit, Source};
@@ -1160,7 +1158,7 @@ mod tests {
         }
         // The search box, then a blank line, then the list in a gutter for the pointer
         assert!(text[0].starts_with('╭') && text[2].starts_with('╰'));
-        assert!(text[1].starts_with("│ ❯ _ Search"), "{}", text[1]);
+        assert!(text[1].starts_with("│ ❯ _ Type"), "{}", text[1]);
         assert_eq!(text[3], "");
         // The closed entries are not listed: the history comes first
         assert!(text[4].starts_with("❯ ▾ api") && text[4].ends_with("1m ago"));
@@ -1175,7 +1173,7 @@ mod tests {
         assert_eq!(text[13], "    1 session");
         // The hints of the open folder over two lines, the second cut at this narrow width
         assert_eq!(text[17], " Enter to start a session · ← to hide sessions");
-        assert_eq!(text[18], " Esc to clear search · Ctrl+n to add a folder ·…");
+        assert_eq!(text[18], " Esc to cancel · Ctrl+n to add a folder · Ctrl+…");
     }
 
     #[test]
@@ -1251,7 +1249,7 @@ mod tests {
     }
 
     #[test]
-    fn the_panel_says_esc_clears_a_search_before_it_closes() {
+    fn the_panel_says_esc_clears_the_text_before_it_closes() {
         let mut p = picker(false);
         let lines = screen(&mut p, false, NOW, 120, 20);
         assert!(plain(lines.last().unwrap()).contains("Esc to cancel"));
@@ -1259,9 +1257,6 @@ mod tests {
         let lines = screen(&mut p, false, NOW, 120, 20);
         let foot = plain(lines.last().unwrap());
         assert!(foot.contains("Esc to clear search"), "{foot}");
-        p.query.clear();
-        let lines = screen(&mut p, true, NOW, 120, 20);
-        assert!(plain(lines.last().unwrap()).contains("Esc to clear search"));
     }
 
     #[test]
@@ -1314,6 +1309,15 @@ mod tests {
         assert!(!says(&mut p));
         p.query = "zz".into();
         assert!(says(&mut p));
+    }
+
+    #[test]
+    fn only_folders_matching_is_not_nothing_matches() {
+        let mut p = list(&folders(), 0, &set(&[]));
+        p.set_sessions(vec![searchable("a", "unrelated", "/w/web", 60.0, &[])]);
+        type_text(&mut p, "api");
+        assert!(p.found().is_empty());
+        assert!(!says_nothing_matches(&mut p));
     }
 
     #[test]
@@ -1467,7 +1471,7 @@ mod tests {
 
     #[test]
     fn the_search_box_is_rounded_and_holds_the_placeholder() {
-        let lines = search_box("", "Search folders and sessions…", true, true, WIDTH);
+        let lines = search_box("", "Type to search…", true, true, WIDTH);
         let text: Vec<String> = lines.iter().map(plain).collect();
         assert_eq!(text.len(), 3);
         assert!(
@@ -1475,11 +1479,7 @@ mod tests {
             "{}",
             text[0]
         );
-        assert!(
-            text[1].starts_with("│ ❯ _ Search folders and sessions…"),
-            "{}",
-            text[1]
-        );
+        assert!(text[1].starts_with("│ ❯ _ Type to search…"), "{}", text[1]);
         assert!(text[1].ends_with('│'));
         assert!(
             text[2].starts_with('╰') && text[2].ends_with('╯'),
@@ -1492,8 +1492,8 @@ mod tests {
         // Dark in its blink, the cursor keeps its cell before the placeholder
         assert!(plain(&search_box("", "x", true, false, WIDTH)[1]).starts_with("│ ❯   x "));
         // A placeholder too long keeps the space before the right border
-        let narrow = search_box("", "Search folders and sessions…", true, true, 20);
-        assert_eq!(plain(&narrow[1]), "│ ❯ _ Search fold… │");
+        let narrow = search_box("", "Type to search…", true, true, 20);
+        assert_eq!(plain(&narrow[1]), "│ ❯ _ Type to sea… │");
         // Not focused: no cursor; typed text replaces the placeholder
         assert!(plain(&search_box("", "x", false, true, WIDTH)[1]).starts_with("│ ❯ x "));
         assert!(plain(&search_box("ap", "x", true, true, WIDTH)[1]).starts_with("│ ❯ ap_ "));
@@ -1508,7 +1508,7 @@ mod tests {
     #[test]
     fn the_placeholder_offers_a_name_once_a_tree_is_open() {
         let (_t, mut p, _) = home_picker();
-        assert_eq!(placeholder(&p), "Search folders and sessions…");
+        assert_eq!(placeholder(&p), "Type to search…");
         p.key(Key::Entry(Root::New));
         assert_eq!(
             placeholder(&p),
@@ -1553,7 +1553,7 @@ mod tests {
 
     /// The panel's footer, `width` columns wide: its one or two lines, joined by a newline.
     fn panel_footer(p: &mut Picker, width: u16) -> String {
-        let lines = screen(p, true, NOW, width, 20);
+        let lines = screen(p, !p.query.is_empty(), NOW, width, 20);
         let foot: Vec<String> = lines[lines.len() - 2..].iter().map(plain).collect();
         foot.join("\n").trim_start_matches('\n').to_owned()
     }
@@ -1564,12 +1564,12 @@ mod tests {
         let mut p = picker(false);
         assert_eq!(
             panel_footer(&mut p, 75),
-            " Enter to start a session · → to show sessions · Esc to clear search\n \
+            " Enter to start a session · → to show sessions · Esc to cancel\n \
              Ctrl+n to add a folder · Ctrl+o to open a folder"
         );
         assert_eq!(
             panel_footer(&mut p, 120),
-            " Enter to start a session · → to show sessions · Esc to clear search · Ctrl+n to \
+            " Enter to start a session · → to show sessions · Esc to cancel · Ctrl+n to \
              add a folder · Ctrl+o to open a folder"
         );
         // On an entry and in its tree too
@@ -1577,12 +1577,12 @@ mod tests {
         p.key(Key::Entry(Root::New));
         assert_eq!(
             panel_footer(&mut p, 120),
-            " Enter/← to close · Esc to clear search · Ctrl+n to close New folder · Ctrl+o to \
+            " Enter/← to close · Esc to cancel · Ctrl+n to close New folder · Ctrl+o to \
              open a folder"
         );
         p.key(Key::Down);
         assert!(panel_footer(&mut p, 120).ends_with(
-            "← to go back · Esc to clear search · Ctrl+n to close New folder · Ctrl+o to open a \
+            "← to go back · Esc to cancel · Ctrl+n to close New folder · Ctrl+o to open a \
              folder"
         ));
     }
@@ -1598,9 +1598,8 @@ mod tests {
         // On a history row too
         p.key(Key::Entry(Root::Open));
         p.cursor = p.shown().iter().position(|r| r.path() == "/w/api").unwrap();
-        assert!(panel_footer(&mut p, 160).ends_with(
-            "Esc to clear search · Ctrl+n to close New folder · Ctrl+o to close Open folder"
-        ));
+        assert!(panel_footer(&mut p, 160)
+            .ends_with("Esc to cancel · Ctrl+n to close New folder · Ctrl+o to close Open folder"));
         p.key(Key::Entry(Root::New));
         assert_eq!(
             entry_hints(["n", "o", "r"], None, &p),
@@ -2242,7 +2241,7 @@ mod tests {
         // As wide as the Alt+n popup on an 80-column terminal, no key is cut off
         assert_eq!(
             panel_footer(&mut p, 77),
-            " Enter/→ to show sessions · Esc to clear search · Ctrl+r to show recent\n \
+            " Enter/→ to show sessions · Esc to cancel · Ctrl+r to show recent\n \
              Ctrl+n to add a folder · Ctrl+o to open a folder"
         );
         p.key(Key::Right);
@@ -2257,7 +2256,7 @@ mod tests {
         );
         assert_eq!(
             panel_footer(&mut p, 77),
-            " Enter to resume · ← to hide sessions · Esc to clear search\n Ctrl+r to hide recent · \
+            " Enter to resume · ← to hide sessions · Esc to cancel\n Ctrl+r to hide recent · \
              Ctrl+n to add a folder · Ctrl+o to open a folder"
         );
     }
