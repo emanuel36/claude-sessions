@@ -162,7 +162,7 @@ impl Landing {
     }
 
     /// Takes a key the user typed, as [`browse`] does; returns whether the page may have
-    /// changed. Enter opens a window, `q` ends the server and Esc only clears a search.
+    /// changed. Enter opens a window, Ctrl+q ends the server and Esc only clears a search.
     fn key(&mut self, key: &KeyEvent) -> bool {
         match browse(&mut self.picker, &mut self.searching, key) {
             Browsed::Ignored | Browsed::Cancel => false,
@@ -346,6 +346,14 @@ mod tests {
         }
     }
 
+    /// Presses Ctrl plus each character of `chars`.
+    fn press_ctrl(page: &mut Landing, runtime: &mut Runtime, chars: &str) {
+        for c in chars.chars() {
+            let key = KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL);
+            page.handle(Msg::Key(key), NOW, runtime);
+        }
+    }
+
     /// [`page`] with its trees in a tempdir home holding `projects/` and `music/`.
     fn home_page() -> (tempfile::TempDir, String, Landing, FakeTmux, Runtime) {
         let t = tempfile::tempdir().unwrap();
@@ -358,9 +366,8 @@ mod tests {
         (t, home, page, calls, runtime)
     }
 
-    /// Starts a search and types `text`.
+    /// Types `text` into the search.
     fn search(page: &mut Landing, runtime: &mut Runtime, text: &str) {
-        press(page, runtime, &[KeyCode::Char('/')]);
         let keys: Vec<KeyCode> = text.chars().map(KeyCode::Char).collect();
         press(page, runtime, &keys);
     }
@@ -369,7 +376,7 @@ mod tests {
     #[test]
     fn enter_while_searching_opens_a_disk_folder_at_once() {
         let (_t, home, mut page, calls, mut runtime) = home_page();
-        press(&mut page, &mut runtime, &[KeyCode::Char('o')]);
+        press_ctrl(&mut page, &mut runtime, "o");
         search(&mut page, &mut runtime, "pro");
         assert!(matches!(page.picker.selected(), Some(Row::Dir { .. })));
         press(&mut page, &mut runtime, &[KeyCode::Enter]);
@@ -385,7 +392,7 @@ mod tests {
     #[test]
     fn enter_while_searching_on_a_create_row_creates_and_starts() {
         let (t, home, mut page, calls, mut runtime) = home_page();
-        press(&mut page, &mut runtime, &[KeyCode::Char('o')]);
+        press_ctrl(&mut page, &mut runtime, "o");
         search(&mut page, &mut runtime, "notes");
         assert!(matches!(page.picker.selected(), Some(Row::Create { .. })));
         press(&mut page, &mut runtime, &[KeyCode::Enter]);
@@ -399,9 +406,9 @@ mod tests {
     }
 
     #[test]
-    fn enter_on_a_new_folder_match_picks_the_parent_and_keeps_searching() {
+    fn enter_on_a_new_folder_match_picks_the_parent_and_clears_the_text() {
         let (_t, home, mut page, calls, mut runtime) = home_page();
-        press(&mut page, &mut runtime, &[KeyCode::Char('n')]);
+        press_ctrl(&mut page, &mut runtime, "n");
         search(&mut page, &mut runtime, "pro");
         let picked = page.picker.selected().unwrap();
         assert!(matches!(
@@ -412,7 +419,8 @@ mod tests {
             }
         ));
         press(&mut page, &mut runtime, &[KeyCode::Enter]);
-        assert!(page.searching);
+        // The text is cleared for the name, so nothing is searched until it is typed
+        assert!(!page.searching);
         assert_eq!(page.picker.query, "");
         let parent = format!("{home}/projects");
         assert!(page.picker.dirs.contains(&(Root::New, parent)));
@@ -448,14 +456,14 @@ mod tests {
     }
 
     #[test]
-    fn r_opens_the_recent_entry_and_enter_resumes_a_session_in_its_folder() {
+    fn ctrl_r_opens_the_recent_entry_and_enter_resumes_a_session_in_its_folder() {
         let (mut page, calls, mut runtime) = page();
         let t = tempfile::tempdir().unwrap();
         let dir = t.path().to_string_lossy().into_owned();
         page.picker.set_sessions(linkedin_sessions(2, &dir));
         // The page opens on the first folder, below the entry
         assert!(matches!(page.picker.selected(), Some(Row::Folder { .. })));
-        press(&mut page, &mut runtime, &[KeyCode::Char('r')]);
+        press_ctrl(&mut page, &mut runtime, "r");
         assert!(page.picker.recent_open);
         assert_eq!(page.picker.selected(), Some(Row::RecentEntry));
         // Its sessions' ages wake the page as the folders' do
@@ -466,14 +474,10 @@ mod tests {
             calls.calls(),
             [["new-window", "-c", dir.as_str(), "claude --resume h1"]]
         );
-        // Backspace closes it, as in a tree
-        press(&mut page, &mut runtime, &[KeyCode::Backspace]);
+        // Left closes it, as in a tree
+        press(&mut page, &mut runtime, &[KeyCode::Left]);
         assert!(!page.picker.recent_open);
-        press(
-            &mut page,
-            &mut runtime,
-            &[KeyCode::Char('r'), KeyCode::Char('r')],
-        );
+        press_ctrl(&mut page, &mut runtime, "rr");
         assert!(!page.picker.recent_open);
     }
 
@@ -495,13 +499,9 @@ mod tests {
         page.picker.set_sessions(linkedin_sessions(2, "/w/cv"));
         search(&mut page, &mut runtime, "we");
         page.handle(Msg::Key(ctrl_r), NOW, &mut runtime);
-        // Searching again with nothing typed, Enter on the entry closes it and the search goes on
-        press(
-            &mut page,
-            &mut runtime,
-            &[KeyCode::Char('/'), KeyCode::Enter],
-        );
-        assert!(!page.picker.recent_open && page.searching);
+        // With nothing typed, Enter on the entry closes it
+        press(&mut page, &mut runtime, &[KeyCode::Enter]);
+        assert!(!page.picker.recent_open && !page.searching);
     }
 
     /// Draws the page `height` lines high, as the terminal would.
@@ -664,7 +664,7 @@ mod tests {
         page.shell.history = HistoryReader::with_dirs(false, config, state);
         page.shell.usage = Reader::in_dir(t.path().join("journal"));
         page.records = Box::new(|_| Vec::new());
-        press(&mut page, &mut runtime, &[KeyCode::Char('o')]);
+        press_ctrl(&mut page, &mut runtime, "o");
         let listed = |page: &mut Landing, name: &str| {
             let shown = page.picker.shown();
             shown
@@ -695,7 +695,7 @@ mod tests {
         page.shell.history = HistoryReader::with_dirs(false, config, state);
         page.shell.usage = Reader::in_dir(t.path().join("journal"));
         page.records = Box::new(|_| Vec::new());
-        press(&mut page, &mut runtime, &[KeyCode::Char('o')]);
+        press_ctrl(&mut page, &mut runtime, "o");
         let found = |page: &mut Landing| -> Vec<String> {
             let shown = page.picker.shown();
             let label = |r| match r {
@@ -725,52 +725,49 @@ mod tests {
     #[test]
     fn escape_while_searching_forgets_where_the_search_started() {
         let (_t, _, mut page, _, mut runtime) = home_page();
-        press(&mut page, &mut runtime, &[KeyCode::Char('n')]);
+        press_ctrl(&mut page, &mut runtime, "n");
         search(&mut page, &mut runtime, "pro");
         assert!(page.picker.anchor.is_some());
         press(&mut page, &mut runtime, &[KeyCode::Esc]);
         assert_eq!(page.picker.anchor, None);
-        page.picker.cursor = 3;
-        assert!(matches!(page.picker.selected(), Some(Row::Folder { .. })));
-        let keys = [KeyCode::Char('/'), KeyCode::Backspace];
-        press(&mut page, &mut runtime, &keys);
-        assert_eq!(page.picker.cursor, 3);
     }
 
     #[test]
-    fn backspace_outside_a_search_closes_like_left() {
+    fn backspace_with_nothing_typed_does_nothing() {
         let (_t, _, mut page, _, mut runtime) = home_page();
-        press(&mut page, &mut runtime, &[KeyCode::Char('n')]);
+        press_ctrl(&mut page, &mut runtime, "n");
         assert!(page.picker.open.contains(&Root::New));
         press(&mut page, &mut runtime, &[KeyCode::Down, KeyCode::Right]);
         assert_eq!(page.picker.dirs.len(), 1);
-        // On a tree folder, then on the entry
         press(&mut page, &mut runtime, &[KeyCode::Backspace]);
-        assert!(page.picker.dirs.is_empty());
+        assert_eq!(page.picker.dirs.len(), 1);
         press(&mut page, &mut runtime, &[KeyCode::Up, KeyCode::Backspace]);
-        assert!(!page.picker.open.contains(&Root::New));
+        assert!(page.picker.open.contains(&Root::New));
     }
 
     #[test]
     fn enter_on_an_entry_while_searching_closes_it() {
         let (_t, _, mut page, calls, mut runtime) = home_page();
-        let keys = [KeyCode::Char('n'), KeyCode::Char('/'), KeyCode::Enter];
-        press(&mut page, &mut runtime, &keys);
+        press_ctrl(&mut page, &mut runtime, "n");
+        search(&mut page, &mut runtime, "pro");
+        page.picker.cursor = 0;
+        assert!(matches!(page.picker.selected(), Some(Row::Root { .. })));
+        press(&mut page, &mut runtime, &[KeyCode::Enter]);
         assert!(page.picker.open.is_empty());
         assert!(page.searching);
         assert_eq!(calls.calls(), Vec::<Vec<String>>::new());
     }
 
     #[test]
-    fn n_and_o_open_and_close_the_entries_outside_a_search() {
-        for (c, root) in [('n', Root::New), ('o', Root::Open)] {
+    fn ctrl_n_and_ctrl_o_open_and_close_the_entries() {
+        for (c, root) in [("n", Root::New), ("o", Root::Open)] {
             let (_t, _, mut page, calls, mut runtime) = home_page();
-            press(&mut page, &mut runtime, &[KeyCode::Char(c)]);
+            press_ctrl(&mut page, &mut runtime, c);
             assert_eq!(page.picker.open, vec![root]);
             let row = page.picker.selected().unwrap();
             assert!(matches!(row, Row::Root { root: r, .. } if r == root));
             assert_eq!(page.picker.query, "");
-            press(&mut page, &mut runtime, &[KeyCode::Char(c)]);
+            press_ctrl(&mut page, &mut runtime, c);
             assert!(page.picker.open.is_empty());
             assert_eq!(page.picker.selected().unwrap().path(), "/w/api");
             assert_eq!(calls.calls(), Vec::<Vec<String>>::new());
@@ -778,14 +775,27 @@ mod tests {
     }
 
     #[test]
-    fn n_is_typed_while_searching_and_ctrl_n_opens_new_folder() {
+    fn typing_a_letter_searches_without_a_slash() {
+        let (mut page, _, mut runtime) = page();
+        search(&mut page, &mut runtime, "doc");
+        assert_eq!((page.picker.query.as_str(), page.searching), ("doc", true));
+    }
+
+    #[test]
+    fn n_o_r_and_q_type_into_the_search() {
+        let (mut page, calls, mut runtime) = page();
+        search(&mut page, &mut runtime, "norq");
+        assert_eq!(page.picker.query, "norq");
+        assert!(page.picker.open.is_empty() && !page.picker.recent_open);
+        assert!(!calls.ran(&["kill-server"]));
+    }
+
+    #[test]
+    fn ctrl_n_keeps_the_text_typed_to_search_the_tree_opened() {
         let (_t, home, mut page, _, mut runtime) = home_page();
-        let keys = [KeyCode::Char('/'), KeyCode::Char('n'), KeyCode::Char('o')];
-        press(&mut page, &mut runtime, &keys);
-        assert_eq!(page.picker.query, "no");
+        search(&mut page, &mut runtime, "no");
         assert!(page.picker.open.is_empty());
-        let ctrl = |c| Msg::Key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL));
-        page.handle(ctrl('n'), NOW, &mut runtime);
+        press_ctrl(&mut page, &mut runtime, "n");
         assert_eq!(page.picker.open, vec![Root::New]);
         assert!(page.searching);
         // The text typed searches the tree opened: "no" names a folder to create
@@ -793,10 +803,22 @@ mod tests {
         let row = page.picker.selected().unwrap();
         assert!(matches!(row, Row::Create { .. }));
         assert_eq!(row.path(), format!("{home}/no"));
-        // Outside a search too
         press(&mut page, &mut runtime, &[KeyCode::Esc]);
-        page.handle(ctrl('o'), NOW, &mut runtime);
+        press_ctrl(&mut page, &mut runtime, "o");
         assert_eq!(page.picker.open, vec![Root::Open, Root::New]);
+    }
+
+    #[test]
+    fn typing_a_slash_path_offers_the_path_row() {
+        let (mut page, _, mut runtime) = page();
+        page.picker.is_dir = Box::new(|p| p == "/w/api");
+        search(&mut page, &mut runtime, "/w/api");
+        assert_eq!(
+            page.picker.selected(),
+            Some(Row::Path {
+                path: "/w/api".into()
+            })
+        );
     }
 
     #[test]
@@ -816,10 +838,9 @@ mod tests {
     }
 
     #[test]
-    fn slash_searches_and_enter_ends_the_search() {
+    fn typing_then_enter_on_nothing_keeps_the_text() {
         let (mut page, calls, mut runtime) = page();
         let keys = [
-            KeyCode::Char('/'),
             KeyCode::Char('w'),
             KeyCode::Char('e'),
             KeyCode::Char('b'),
@@ -827,7 +848,7 @@ mod tests {
         ];
         press(&mut page, &mut runtime, &keys);
         assert_eq!(page.picker.query, "web");
-        assert!(!page.searching);
+        assert!(page.searching);
         assert_eq!(calls.calls(), Vec::<Vec<String>>::new());
         // The text keeps searching the sessions: the folder `web` is not listed
         let shown = page.picker.shown();
@@ -837,47 +858,35 @@ mod tests {
     #[test]
     fn escape_ends_the_search_and_clears_it() {
         let (mut page, _, mut runtime) = page();
-        let keys = [KeyCode::Char('/'), KeyCode::Char('w'), KeyCode::Esc];
+        let keys = [KeyCode::Char('w'), KeyCode::Esc];
         press(&mut page, &mut runtime, &keys);
         assert_eq!((page.picker.query.as_str(), page.searching), ("", false));
     }
 
     #[test]
-    fn q_ends_the_server_but_is_typed_while_searching() {
+    fn escape_clears_the_text_then_does_nothing() {
         let (mut page, calls, mut runtime) = page();
-        press(&mut page, &mut runtime, &[KeyCode::Char('q')]);
-        assert_eq!(calls.calls(), [["kill-server"]]);
-        let (mut page, calls, mut runtime) = self::page();
-        press(
-            &mut page,
-            &mut runtime,
-            &[KeyCode::Char('/'), KeyCode::Char('q')],
-        );
-        assert!(!calls.ran(&["kill-server"]));
-        assert_eq!(page.picker.query, "q");
-    }
-
-    #[test]
-    fn letters_outside_a_search_and_ctrl_keys_do_nothing() {
-        let (mut page, calls, mut runtime) = page();
-        press(&mut page, &mut runtime, &[KeyCode::Char('w')]);
-        for c in ['c', 'q'] {
-            let key = KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL);
-            page.handle(Msg::Key(key), NOW, &mut runtime);
-        }
-        assert_eq!(page.picker.query, "");
-        // Never closes itself, nor its server, on Ctrl+C or Ctrl+Q
+        search(&mut page, &mut runtime, "ab");
+        press(&mut page, &mut runtime, &[KeyCode::Esc]);
+        assert_eq!((page.picker.query.as_str(), page.searching), ("", false));
+        assert!(!page.key(&KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)));
         assert_eq!(calls.calls(), Vec::<Vec<String>>::new());
     }
 
     #[test]
-    fn escape_outside_a_search_clears_the_query() {
-        let (mut page, _, mut runtime) = page();
-        let keys = [KeyCode::Char('/'), KeyCode::Char('w'), KeyCode::Enter];
-        press(&mut page, &mut runtime, &keys);
-        assert_eq!(page.picker.query, "w");
-        press(&mut page, &mut runtime, &[KeyCode::Esc]);
+    fn ctrl_q_ends_the_server_from_the_landing_page() {
+        let (mut page, calls, mut runtime) = page();
+        press_ctrl(&mut page, &mut runtime, "q");
+        assert_eq!(calls.calls(), [["kill-server"]]);
+    }
+
+    #[test]
+    fn ctrl_c_does_nothing() {
+        let (mut page, calls, mut runtime) = page();
+        press_ctrl(&mut page, &mut runtime, "c");
         assert_eq!(page.picker.query, "");
+        // Never closes itself, nor its server, on Ctrl+C
+        assert_eq!(calls.calls(), Vec::<Vec<String>>::new());
     }
 
     #[test]

@@ -31,5 +31,5 @@
 [],
 [],
 [],
-[{"text": " ", "fg": "default", "bg": "default", "bold": false}, {"text": "/ to search", "fg": "rgb:#999999", "bg": "default", "bold": false}, {"text": " · ", "fg": "rgb:#505050", "bg": "default", "bold": false}, {"text": "q to quit", "fg": "rgb:#999999", "bg": "default", "bold": false}, {"text": " · ", "fg": "rgb:#505050", "bg": "default", "bold": false}, {"text": "Ctrl+n to add a folder", "fg": "rgb:#999999", "bg": "default", "bold": false}, {"text": " · ", "fg": "rgb:#505050", "bg": "default", "bold": false}, {"text": "Ctrl+o to open a folder", "fg": "rgb:#999999", "bg": "default", "bold": false}]
+[{"text": " ", "fg": "default", "bg": "default", "bold": false}, {"text": "Ctrl+q to quit", "fg": "rgb:#999999", "bg": "default", "bold": false}, {"text": " · ", "fg": "rgb:#505050", "bg": "default", "bold": false}, {"text": "Ctrl+n to add a folder", "fg": "rgb:#999999", "bg": "default", "bold": false}, {"text": " · ", "fg": "rgb:#505050", "bg": "default", "bold": false}, {"text": "Ctrl+o to open a folder", "fg": "rgb:#999999", "bg": "default", "bold": false}]
 ]

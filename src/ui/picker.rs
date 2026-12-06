@@ -956,9 +956,7 @@ impl Picker {
         match (key, row.as_ref()) {
             (Key::Enter, Some(Row::RecentEntry)) => self.toggle_recent(),
             (Key::Right, Some(Row::RecentEntry)) => self.recent_open = true,
-            // As in a tree, Backspace does what Left does: the recent rows show only while
-            // nothing is typed
-            (Key::Left | Key::Backspace, Some(Row::RecentEntry | Row::Recent { .. })) => {
+            (Key::Left, Some(Row::RecentEntry | Row::Recent { .. })) => {
                 self.recent_open = false;
                 self.recent_scroll = 0;
                 self.select(|r| matches!(r, Row::RecentEntry));
@@ -983,7 +981,7 @@ impl Picker {
             (Key::Right, Some(Row::Dir { root, path, .. })) => {
                 self.dirs.insert((*root, path.clone()));
             }
-            (Key::Left | Key::Backspace, Some(row @ (Row::Root { .. } | Row::Dir { .. })))
+            (Key::Left, Some(row @ (Row::Root { .. } | Row::Dir { .. })))
                 if self.query.is_empty() =>
             {
                 self.close(row);
@@ -1044,6 +1042,10 @@ impl Picker {
     /// The first character decides what the text searches, from the row under the cursor
     /// ([`Picker::anchor_of`]); clearing the text returns to the tree as it was.
     fn typed(&mut self, key: Key, row: Option<&Row>) {
+        // Backspace with nothing typed does nothing
+        if key == Key::Backspace && self.query.is_empty() {
+            return;
+        }
         self.found_scroll = 0;
         // New text is searched in every source
         self.tab = None;
@@ -1300,7 +1302,8 @@ pub(crate) mod tests {
     use std::time::{Duration, UNIX_EPOCH};
 
     use crate::ui::picker::{
-        command, is_entry, tilde, Folder, Key, Picker, Root, Row, Session, RECENT,
+        command, entry_hints, is_entry, tilde, Folder, Key, Picker, Root, Row, Session, ENTRY_KEYS,
+        RECENT,
     };
     use crate::ui::search::{Hit, Searchable, Source};
 
@@ -1795,14 +1798,21 @@ pub(crate) mod tests {
         p.key(Key::Left);
         assert!(is_entry(&p.selected().unwrap(), Root::Open));
         assert!(p.open.contains(&Root::Open));
-        // Backspace with nothing typed does what Left does
-        for key in [Key::Down, Key::Down, Key::Down, Key::Right, Key::Backspace] {
+        for key in [Key::Down, Key::Down, Key::Down, Key::Right] {
             p.key(key);
         }
-        assert!(p.dirs.is_empty());
+        // Backspace with nothing typed does nothing
+        let before = p.selected();
         p.key(Key::Backspace);
+        assert_eq!(p.selected(), before);
+        assert!(!p.dirs.is_empty());
+        p.key(Key::Left);
+        assert!(p.dirs.is_empty());
+        p.key(Key::Left);
         assert!(matches!(p.selected(), Some(Row::Root { .. })));
         p.key(Key::Backspace);
+        assert!(p.open.contains(&Root::Open));
+        p.key(Key::Left);
         assert!(p.open.is_empty());
     }
 
@@ -2370,6 +2380,29 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn entries_open_inline_again() {
+        // Ctrl+n opens New folder at the top of the one list, its tree under it
+        let (_t, mut p, _) = home_picker();
+        p.key(Key::Entry(Root::New));
+        let shown = p.shown();
+        assert!(is_entry(&shown[0], Root::New));
+        assert!(is_entry(&p.selected().unwrap(), Root::New));
+        assert!(shown.iter().any(|r| matches!(r, Row::Folder { .. })));
+        // Ctrl+r opens the recent entry with its sessions under it, the folders after them
+        let mut p = recent_picker();
+        p.key(Key::Recent);
+        assert!(p.recent_open);
+        assert_eq!(p.selected(), Some(Row::RecentEntry));
+        let shown = p.shown();
+        assert_eq!(shown[0], Row::RecentEntry);
+        assert_eq!(recent_ids(&mut p), ["s0", "b", "a"]);
+        assert_eq!(shown[4], folder_row("/w/api", 0));
+        let row = p.selected();
+        let keys = entry_hints(ENTRY_KEYS, row.as_ref(), &p);
+        assert!(keys.contains(&("Ctrl+r", "hide recent")), "{keys:?}");
+    }
+
+    #[test]
     fn up_reaches_the_recent_entry_and_right_lists_the_latest_sessions() {
         let mut p = recent_picker();
         p.key(Key::Up);
@@ -2399,21 +2432,31 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn left_or_backspace_closes_the_recent_entry_from_any_of_its_rows() {
-        for key in [Key::Left, Key::Backspace] {
-            let mut p = recent_picker();
-            p.key(Key::Recent);
-            p.key(Key::Down);
-            p.key(Key::Down);
-            assert!(matches!(p.selected(), Some(Row::Recent { .. })));
-            p.key(key);
-            assert!(!p.recent_open);
-            assert_eq!(p.selected(), Some(Row::RecentEntry));
-            p.key(Key::Right);
-            p.key(key);
-            assert!(!p.recent_open);
-            assert_eq!(p.query, "");
+    fn left_closes_the_recent_entry_from_any_of_its_rows() {
+        let mut p = recent_picker();
+        p.key(Key::Recent);
+        p.key(Key::Down);
+        p.key(Key::Down);
+        assert!(matches!(p.selected(), Some(Row::Recent { .. })));
+        p.key(Key::Left);
+        assert!(!p.recent_open);
+        assert_eq!(p.selected(), Some(Row::RecentEntry));
+        p.key(Key::Right);
+        p.key(Key::Left);
+        assert!(!p.recent_open);
+        assert_eq!(p.query, "");
+    }
+
+    #[test]
+    fn backspace_on_the_recent_entry_deletes_the_typed_space() {
+        let mut p = recent_picker();
+        p.key(Key::Char(' '));
+        for _ in 0..5 {
+            p.key(Key::Up);
         }
+        assert_eq!(p.selected(), Some(Row::RecentEntry));
+        p.key(Key::Backspace);
+        assert_eq!(p.query, "");
     }
 
     #[test]

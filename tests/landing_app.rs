@@ -89,10 +89,10 @@ fn landing_enter_opens_a_window_in_the_folder() {
 }
 
 #[test]
-fn landing_q_kills_the_private_server() {
+fn landing_ctrl_q_kills_the_private_server() {
     let Some(page) = Landing::start() else { return };
     page.app.assert_shows("alpha-proj", START);
-    // `q` ends the server named by the page's $TMUX: make sure it is the private one
+    // Ctrl+q ends the server named by the page's $TMUX: make sure it is the private one
     let pid = page.app.pid();
     let environ = fs::read(format!("/proc/{pid}/environ")).expect("environ");
     let socket = page.app.tmux.socket_path().display().to_string();
@@ -105,8 +105,7 @@ fn landing_q_kills_the_private_server() {
         tmux_var.starts_with(&format!("{socket},")),
         "the page's TMUX is {tmux_var:?}, not the private server {socket}"
     );
-    // Typed while searching, `q` is only a letter
-    page.app.send("/");
+    // Typed, `q` is only a letter
     page.app.send("q");
     page.app.assert_shows("❯ q", Duration::from_secs(2));
     assert!(
@@ -114,12 +113,13 @@ fn landing_q_kills_the_private_server() {
         "q typed in the search ended the server"
     );
     page.app.send("Escape");
-    page.app.assert_shows("/ to search", Duration::from_secs(2));
-    page.app.send("q");
+    page.app
+        .assert_shows("Type to search…", Duration::from_secs(2));
+    page.app.send("C-q");
     if !page
         .app
         .within(Duration::from_secs(3), || !page.server_alive())
     {
-        page.app.fail("the server still runs after q");
+        page.app.fail("the server still runs after Ctrl+q");
     }
 }
