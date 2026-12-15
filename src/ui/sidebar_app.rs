@@ -14,13 +14,13 @@ use ratatui::widgets::Paragraph;
 
 use crate::claude::hook::{self, QUIET_SECONDS};
 use crate::claude::transcript::titled_since;
-use crate::core::state::{self, unix_now, Record, Status, TIMED};
+use crate::core::state::{self, may_be_interrupted, unix_now, Record, Status, TIMED};
 use crate::term::tmux::{self, Cli, Pane, Runner};
 use crate::ui::pane::{self, own_socket, own_window, resets, App, Shell, Step, WINDOW_PAUSE};
 use crate::ui::runtime::{signal, Msg, Runtime, Schedule, Screen, Signal};
 use crate::ui::sidebar::{column, entry_at, load_entries, Entry, Run};
 use crate::ui::stats::Stats;
-use crate::ui::watch::{interruptible, Stale};
+use crate::ui::watch::Stale;
 
 /// Runs the sidebar in the tmux pane this process runs in, until its terminal goes away.
 ///
@@ -55,7 +55,7 @@ const RECHECK_SECONDS: f64 = 5.0;
 fn quiet_deadlines(records: &[Record], read_at: f64) -> Vec<f64> {
     records
         .iter()
-        .filter(|r| interruptible(r))
+        .filter(|r| may_be_interrupted(r))
         .map(|r| {
             let grace = r.updated_at + QUIET_SECONDS;
             // Only a session in a pane can be read again for its spinner

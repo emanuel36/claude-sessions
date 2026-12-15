@@ -7,7 +7,7 @@ use crate::claude::history::HISTORY;
 use crate::claude::hook::QUIET_SECONDS;
 use crate::core::journal::journal_dir;
 use crate::core::paths::{self, LIMITS_FILE};
-use crate::core::state::{Record, INTERRUPTIBLE};
+use crate::core::state::{may_be_interrupted, Record};
 use crate::core::store::RECORD_SUFFIX;
 use crate::ui::pane::LogOnce;
 use crate::ui::runtime::Runtime;
@@ -150,7 +150,7 @@ impl Dirs {
                 Stale::NONE
             };
         }
-        let settles = records.iter().filter(|r| interruptible(r)).any(|r| {
+        let settles = records.iter().filter(|r| may_be_interrupted(r)).any(|r| {
             let transcript = r.transcript.as_deref();
             transcript.and_then(Path::parent) == Some(path)
                 || (transcript == Some(path) && now - r.updated_at > QUIET_SECONDS)
@@ -161,12 +161,6 @@ impl Dirs {
             Stale::NONE
         }
     }
-}
-
-/// Whether a session can have been interrupted with Esc unseen: no hook reports that, so its
-/// transcript is checked once it has had no hook for [`QUIET_SECONDS`].
-pub fn interruptible(r: &Record) -> bool {
-    INTERRUPTIBLE.contains(&r.status) && r.background == 0
 }
 
 /// The directories a pane watches while it is on screen: the records, the journal and Claude
