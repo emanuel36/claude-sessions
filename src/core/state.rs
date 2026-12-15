@@ -119,6 +119,9 @@ pub struct Record {
     pub transcript: Option<PathBuf>,
     /// Background tasks still running at the last stop.
     pub background: u32,
+    /// Subagents that went on working after the lead's turn ended without a stop to list
+    /// them, as Esc ends it: each until it stops.
+    pub agents: Vec<String>,
     /// Whether the session leads teammates that run in sessions of their own.
     pub team_in_panes: bool,
     /// Set when only running teammates not yet known to have sessions of their own keep the
@@ -286,9 +289,21 @@ pub fn apply_event(record: Option<&Record>, event: &Event, now: f64) -> Record {
         r.transcript = Some(PathBuf::from(path));
     }
 
-    // The lead acts again: its teammates no longer explain its status
+    // The lead acts again: its teammates no longer explain its status, and its turn owns the
+    // subagents that act from now on
     if agent == MAIN_AGENT && LEAD_ACTS.contains(&event.hook_event_name.as_str()) {
         r.without_team = None;
+        r.agents.clear();
+    }
+    // A subagent acting once the lead's turn is over runs in the background
+    let after_turn = !r.agents.is_empty() || !INTERRUPTIBLE.contains(&r.status);
+    if agent != MAIN_AGENT
+        && record.is_some()
+        && after_turn
+        && event.hook_event_name != "SubagentStop"
+        && !r.agents.iter().any(|a| a == agent)
+    {
+        r.agents.push(agent.to_owned());
     }
     match event.hook_event_name.as_str() {
         "SessionStart" => {
@@ -297,6 +312,7 @@ pub fn apply_event(record: Option<&Record>, event: &Event, now: f64) -> Record {
                 r.pending.clear();
                 r.status = Status::Idle;
                 r.background = 0;
+                r.agents.clear();
                 // A resumed or cleared session starts a team anew, maybe in-process
                 r.team_in_panes = false;
                 r.without_team = None;
@@ -338,9 +354,14 @@ pub fn apply_event(record: Option<&Record>, event: &Event, now: f64) -> Record {
                 wait(&mut r.pending, NOTIFIED, kind);
             }
         }
-        "SubagentStop" => done_waiting(&mut r.pending, agent),
+        "SubagentStop" => {
+            done_waiting(&mut r.pending, agent);
+            r.agents.retain(|a| a != agent);
+        }
         "Stop" => {
+            // It lists the background tasks itself
             r.pending.clear();
+            r.agents.clear();
             let running = || {
                 event.background_tasks.iter().filter(|t| {
                     t.status
@@ -426,6 +447,12 @@ pub fn mark_answered(r: &Record, now: f64) -> Option<Record> {
     Some(answered)
 }
 
+/// Whether a session may have been interrupted with Esc, which fires no hook: it is in a turn,
+/// and nothing it runs in the background keeps it there.
+pub fn may_be_interrupted(r: &Record) -> bool {
+    INTERRUPTIBLE.contains(&r.status) && r.background == 0 && r.agents.is_empty()
+}
+
 /// Settles a finished session the user looked at as idle; callers check it is finished.
 pub fn mark_seen(r: &Record, now: f64) -> Record {
     Record {
@@ -462,6 +489,7 @@ pub fn mark_interrupted(r: &Record, now: f64) -> Record {
         status: Status::Idle,
         pending: Vec::new(),
         background: 0,
+        agents: Vec::new(),
         without_team: None,
         status_since: now,
         ..r.clone()
@@ -524,9 +552,9 @@ mod tests {
     use proptest::prelude::*;
 
     use crate::core::state::{
-        apply_event, mark_answered, mark_interrupted, mark_seen, mark_team_in_panes, new_record,
-        project, since, sort_key, BackgroundTask, Event, Pending, Record, Status, Waiting,
-        INTERRUPTIBLE, NEEDS_YOU, TIMED,
+        apply_event, mark_answered, mark_interrupted, mark_seen, mark_team_in_panes,
+        may_be_interrupted, new_record, project, since, sort_key, BackgroundTask, Event, Pending,
+        Record, Status, Waiting, INTERRUPTIBLE, NEEDS_YOU, TIMED,
     };
 
     const NOW: f64 = 1000.0;
@@ -838,6 +866,76 @@ mod tests {
         let elicited = run(&[notification("elicitation_dialog")], Some(working.clone()));
         assert_eq!(mark_answered(&elicited, NOW + 5.0), None);
         assert_eq!(mark_answered(&working, NOW + 5.0), None);
+    }
+
+    #[test]
+    fn a_subagent_working_after_an_interrupt_keeps_the_session_working() {
+        let settled = mark_interrupted(&run(&[event("UserPromptSubmit")], None), NOW);
+        assert!(!may_be_interrupted(&settled));
+        // Esc left a background agent running: its hooks are the only sign of it
+        let r = run(&[by("a1", tool("PreToolUse", "Bash"))], Some(settled));
+        assert_eq!(
+            (r.status, r.agents.clone()),
+            (Status::Working, vec!["a1".into()])
+        );
+        assert!(!may_be_interrupted(&r));
+        // A second agent counts too, though the session already shows as working
+        let r = run(&[by("a2", tool("PostToolUse", "Bash"))], Some(r));
+        assert_eq!(r.agents, ["a1", "a2"]);
+        // Once the last one stops, the transcript decides again
+        let r = run(&[by("a1", event("SubagentStop"))], Some(r));
+        assert!(!may_be_interrupted(&r));
+        let r = run(&[by("a2", event("SubagentStop"))], Some(r));
+        assert!(r.agents.is_empty() && may_be_interrupted(&r));
+    }
+
+    #[test]
+    fn subagents_of_a_running_turn_are_the_turns_own() {
+        let r = run(
+            &[
+                event("UserPromptSubmit"),
+                by("a1", tool("PreToolUse", "Bash")),
+            ],
+            None,
+        );
+        assert!(r.agents.is_empty() && may_be_interrupted(&r));
+        // A record first made by a subagent's hook knows of no turn to have ended
+        let r = run(&[by("a1", tool("PreToolUse", "Bash"))], None);
+        assert!(r.agents.is_empty());
+    }
+
+    #[test]
+    fn the_lead_acting_again_owns_the_subagents_from_then_on() {
+        let settled = mark_interrupted(&run(&[event("UserPromptSubmit")], None), NOW);
+        let r = run(&[by("a1", tool("PreToolUse", "Bash"))], Some(settled));
+        // a1 ends and its notification starts a turn of the lead's, with no prompt
+        let r = run(
+            &[
+                by("a1", event("SubagentStop")),
+                by("a9", tool("PreToolUse", "Bash")),
+                tool("PreToolUse", "Agent"),
+                by("a2", tool("PreToolUse", "Bash")),
+            ],
+            Some(r),
+        );
+        // a9 was left from before; Esc may now stop the turn and a2 with it
+        assert!(r.agents.is_empty() && may_be_interrupted(&r));
+    }
+
+    #[test]
+    fn an_interrupt_forgets_the_agents() {
+        let settled = mark_interrupted(&run(&[event("UserPromptSubmit")], None), NOW);
+        let r = run(&[by("a1", tool("PreToolUse", "Bash"))], Some(settled));
+        assert!(mark_interrupted(&r, NOW).agents.is_empty());
+    }
+
+    #[test]
+    fn a_new_turn_or_stop_forgets_the_agents_after_an_interrupt() {
+        let settled = mark_interrupted(&run(&[event("UserPromptSubmit")], None), NOW);
+        let r = run(&[by("a1", tool("PreToolUse", "Bash"))], Some(settled));
+        for e in ["UserPromptSubmit", "Stop", "StopFailure", "SessionStart"] {
+            assert!(run(&[event(e)], Some(r.clone())).agents.is_empty(), "{e}");
+        }
     }
 
     #[test]

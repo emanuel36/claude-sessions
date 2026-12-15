@@ -17,8 +17,8 @@ use crate::claude::transcript::{title_of, turn_end, TurnEnd};
 use crate::core::journal;
 use crate::core::paths;
 use crate::core::state::{
-    apply_event, by_urgency, mark_answered, mark_interrupted, mark_seen, mark_team_in_panes, Event,
-    Record, Status, INTERRUPTIBLE,
+    apply_event, by_urgency, mark_answered, mark_interrupted, mark_seen, mark_team_in_panes,
+    may_be_interrupted, Event, Record, Status,
 };
 use crate::core::store::{self, Sink};
 use crate::term::tmux::{self, Cli, Runner};
@@ -289,11 +289,7 @@ fn live_sessions_in(s: &Seams<'_>, now: f64) -> Vec<Record> {
         .into_iter()
         .map(|record| {
             let quiet = now - record.updated_at > QUIET_SECONDS;
-            if INTERRUPTIBLE.contains(&record.status)
-                && record.background == 0
-                && quiet
-                && interrupted(s, &record)
-            {
+            if may_be_interrupted(&record) && quiet && interrupted(s, &record) {
                 settle_interrupted_in(s, &record.id, now).unwrap_or(record)
             } else {
                 record
@@ -329,7 +325,7 @@ fn interrupted(s: &Seams<'_>, r: &Record) -> bool {
 fn settle_interrupted_in(s: &Seams<'_>, id: &str, now: f64) -> Option<Record> {
     let _lock = store::lock_in(s.dir, id).ok()?;
     let current = store::read_in(s.dir, id)?;
-    if !INTERRUPTIBLE.contains(&current.status) {
+    if !may_be_interrupted(&current) {
         return Some(current);
     }
     let settled = mark_interrupted(&current, now);
@@ -931,6 +927,22 @@ mod tests {
     }
 
     #[test]
+    fn a_session_with_an_agent_left_after_esc_is_not_settled() {
+        let rig = Rig::new();
+        let transcript = write_transcript(&rig.dir.path().join("t.jsonl"), &[USER_ESC]);
+        rig.write(&Record {
+            status: Status::Working,
+            transcript: Some(transcript),
+            agents: vec!["a1".into()],
+            ..live_record("s1")
+        });
+        assert_eq!(
+            live_sessions_in(&rig.seams(), 100.0)[0].status,
+            Status::Working
+        );
+    }
+
+    #[test]
     fn live_sessions_are_ordered_after_settling() {
         let rig = Rig::new();
         let transcript = write_transcript(&rig.dir.path().join("t.jsonl"), &[USER_ESC]);
@@ -962,6 +974,18 @@ mod tests {
         let r = settle_interrupted_in(&rig.seams(), "s1", 100.0).expect("record");
         assert_eq!(r.status, Status::Done);
         assert!(settle_interrupted_in(&rig.seams(), "missing", 100.0).is_none());
+    }
+
+    #[test]
+    fn settle_interrupted_leaves_a_session_an_agent_went_on_in() {
+        let rig = Rig::new();
+        rig.write(&Record {
+            status: Status::Working,
+            agents: vec!["a1".into()],
+            ..live_record("s1")
+        });
+        let r = settle_interrupted_in(&rig.seams(), "s1", 100.0).expect("record");
+        assert_eq!(r.status, Status::Working);
     }
 
     #[test]
